@@ -55,7 +55,9 @@ function plainAddress(a) {
 
 const NAMED = {
   loopback: ['127.0.0.0/8', '::1/128'],
-  private: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10', '::1/128', 'fc00::/7', 'fe80::/10'],
+  // a home or office network. Not 100.64.0.0/10 (Tailscale, and carrier NAT) or link-local addresses: a peer there
+  // isn't a proxy of the app's, and believing its X-Forwarded-For would let it choose its own address.
+  private: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7'],
 };
 const compiled = new Map();
 

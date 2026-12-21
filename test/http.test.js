@@ -45,6 +45,8 @@ test('trusted proxies: a number of hops or a list, and the caller is never the e
   assert.equal(clientAddress(spoofed, { trustProxy: true }), '1.2.3.4');
   assert.equal(clientAddress(spoofed, { trustProxy: 'loopback' }), '1.2.3.4');
   assert.equal(clientAddress(spoofed, { trustProxy: ['private'] }), '1.2.3.4');
+  // a Tailscale peer or a link-local one is no proxy, even with "private"
+  for (const peer of ['100.101.102.103', '169.254.1.1', 'fe80::1']) assert.equal(clientAddress(via('6.6.6.6', peer), { trustProxy: 'private' }), peer);
   // a CDN, then Caddy
   assert.equal(clientAddress(via('6.6.6.6, 1.2.3.4, 198.51.100.7', '127.0.0.1'), { trustProxy: 2 }), '1.2.3.4');
   assert.equal(clientAddress(via('6.6.6.6, 1.2.3.4, 10.0.0.2', '127.0.0.1'), { trustProxy: 'loopback, 10.0.0.0/8' }), '1.2.3.4');

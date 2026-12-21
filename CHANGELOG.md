@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- `trustProxy: 'private'` no longer trusts 100.64.0.0/10 (Tailscale, carrier NAT) or link-local addresses
+  (169.254.0.0/16, fe80::/10). A peer there isn't a proxy of the app's, and believing its X-Forwarded-For
+  let it choose its own address for the limiter. It is now the same set Familykeeper had.
+
 ## 0.3.0
 
 - `keeperkit/http`, behind proxies: `trustProxy` takes a number of proxies, or a list of addresses, CIDRs, `loopback`
