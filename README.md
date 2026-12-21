@@ -13,11 +13,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.3.0.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.3.1.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.3.0` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.3.1` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -130,7 +130,7 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - `false`: none. The default for `clientAddress` and `limitKey`.
   - `true`, `1` or `'all'`: one proxy at any address. The default for `checkRequest` and the cookie's Secure flag, where a lie does no harm.
   - `2`, `3` …: that many proxies in a row (a CDN, then Caddy).
-  - A list of addresses, CIDRs, `loopback` and `private`, as an array or a comma-separated string (`'loopback,10.0.0.0/8'`, from the environment): the headers count only from those.
+  - A list of addresses, CIDRs, `loopback` and `private`, as an array or a comma-separated string (`'loopback,10.0.0.0/8'`, from the environment): the headers count only from those. `private` is 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, ::1 and fc00::/7, not Tailscale's 100.64.0.0/10 or link-local addresses.
 
   The caller is the address the nearest untrusted hop wrote, never the first X-Forwarded-For entry, which the caller writes themselves. `requestRefusal()` gives `{ code, message }` where `checkRequest()` gives the message (`cross_site`, `bad_origin`, `unknown_host`, `no_origin`). `requireOrigin: true` also refuses a change without an Origin header.
 - **The pieces** work on their own too:
