@@ -1,7 +1,7 @@
 {
   "name": "keeperkit",
-  "version": "0.7.0",
-  "description": "Shared building blocks for small self-hosted Node apps: LLM calls (the Claude API, or the Claude Code, Codex and Gemini CLIs), a tool loop on the Claude API, and sign-in (passwords, personal codes, users with roles, signed session cookies). No runtime dependencies.",
+  "version": "0.8.0",
+  "description": "Shared building blocks for small self-hosted Node apps: LLM calls (the Claude API, or the Claude Code, Codex and Gemini CLIs), a tool loop on the Claude API, sign-in (passwords, personal codes, users with roles, signed session cookies), and an MCP server with OAuth, for Claude connectors. No runtime dependencies.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -23,6 +23,14 @@
     "./http": {
       "types": "./types/http.d.ts",
       "default": "./src/http.js"
+    },
+    "./mcp": {
+      "types": "./types/mcp.d.ts",
+      "default": "./src/mcp.js"
+    },
+    "./oauth": {
+      "types": "./types/oauth.d.ts",
+      "default": "./src/oauth.js"
     },
     "./package.json": "./package.json"
   },
