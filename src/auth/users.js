@@ -36,13 +36,14 @@ const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLo
 
 export function createUsers(db, {
   secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',
-  trustProxy = true, minPasswordLength = 10, setupHours = 24, secretColumns = [],
+  trustProxy = true, minPasswordLength = 10, setupHours = 24, secretColumns = [], sessions: given = null,
 } = {}) {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
   if (!roles.length) throw new Error('Give at least one role.');
   const hidden = new Set([...SECRET_COLUMNS, ...secretColumns]);
   const rank = Object.fromEntries(roles.map((r, i) => [r, i + 1]));
-  const sessions = createSessions({ secret, cookieName, days: 30, sameSite, trustProxy });
+  // signed cookies (nothing kept), or sessions kept on the server (createStoredSessions), one per browser
+  const sessions = given || createSessions({ secret, cookieName, days: 30, sameSite, trustProxy });
   const daysFor = (role) => (typeof days === 'object' ? days[role] ?? 30 : days);
 
   db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
@@ -91,7 +92,7 @@ export function createUsers(db, {
   };
 
   /** What may be shown of a user: never the secret columns. row has every other column, the app's own too. */
-  function view(u, { mustSetPassword = false } = {}) {
+  function view(u, { mustSetPassword = false, session = null } = {}) {
     if (!u) return null;
     const row = Object.fromEntries(Object.entries(u).filter(([k]) => !hidden.has(k)));
     return {
@@ -99,9 +100,12 @@ export function createUsers(db, {
       createdAt: u.created_at, createdBy: u.created_by ?? null, disabledAt: u.disabled_at ?? null, lastSeenAt: u.last_seen_at ?? null,
       hasCode: Boolean(u.code_hash), hasPassword: Boolean(u.password_hash),
       hasSetupCode: setupPending(u), setupExpiresAt: setupPending(u) ? u.setup_expires_at : null, mustSetPassword, actor: `user:${u.id}`, row,
+      session,
     };
   }
   const must = (id) => { const u = st.byId.get(Number(id)); if (!u) throw httpError(404, 'no_user', 'No such user.'); return u; };
+  // the session version moved on: kept sessions of theirs are ended too (their onEnd runs), not only refused
+  const endSessions = (id) => { if (sessions.endAll) { sessions.endAll(`u${id}`); sessions.endAll(`s${id}`); } };
 
   const cleanName = (name) => {
     const n = String(name ?? '').replace(/\s+/g, ' ').trim();
@@ -190,10 +194,11 @@ export function createUsers(db, {
     const u = must(id);
     const code = newCode();
     st.setCode.run(lookupOf(code), codeHash(code), u.id);
+    endSessions(u.id);
     return { user: view(st.byId.get(u.id)), code };
   }
   /** No personal code any more (sessions end). */
-  function removeCode(id) { const u = must(id); st.dropCode.run(u.id); return view(st.byId.get(u.id)); }
+  function removeCode(id) { const u = must(id); st.dropCode.run(u.id); endSessions(u.id); return view(st.byId.get(u.id)); }
 
   /**
    * A new password (null: none); every session of theirs ends, and a setup code stops working. After a user sets
@@ -203,6 +208,7 @@ export function createUsers(db, {
     const u = must(id);
     if (password != null) { checkLength(password); if (!u.login) throw httpError(400, 'login_missing', 'Give the user a login name first.'); }
     st.setPassword.run(password == null ? null : await hashPassword(password), u.id);
+    endSessions(u.id);
     return view(st.byId.get(u.id));
   }
 
@@ -221,11 +227,11 @@ export function createUsers(db, {
   /** Turn a user off (their sessions end) or on again. */
   function setDisabled(id, disabled) {
     const u = must(id);
-    if (disabled) st.disable.run(now(), u.id); else st.enable.run(u.id);
+    if (disabled) { st.disable.run(now(), u.id); endSessions(u.id); } else st.enable.run(u.id);
     return view(st.byId.get(u.id));
   }
   /** End every session of a user, without changing how they sign in. */
-  function signOutEverywhere(id) { const u = must(id); st.bump.run(u.id); return view(st.byId.get(u.id)); }
+  function signOutEverywhere(id) { const u = must(id); st.bump.run(u.id); endSessions(u.id); return view(st.byId.get(u.id)); }
 
   const get = (id) => view(st.byId.get(Number(id)));
   const list = () => st.all.all().map(view);
@@ -302,7 +308,9 @@ export function createUsers(db, {
     const u = st.byId.get(Number(m[1]));
     if (!usable(u) || Number(u.session_version) !== s.version) return null;
     const left = s.expires - Date.now(), full = daysFor(u.role) * 864e5;
-    return full - left > afterDays * 864e5 ? cookieFor(req, u) : null;
+    if (full - left <= afterDays * 864e5) return null;
+    // a kept session is the same session for longer; a signed one is a new cookie
+    return sessions.renew ? sessions.renew(req, { days: daysFor(u.role) }) : cookieFor(req, u);
   }
 
   /**
@@ -315,10 +323,11 @@ export function createUsers(db, {
     if (!m) return null;
     const u = st.byId.get(Number(m[2]));
     if (!usable(u) || Number(u.session_version) !== s.version) return null;
-    if (m[1] === 's') return setupPending(u) ? view(u, { mustSetPassword: true }) : null;
+    const session = s.id ? { id: s.id, csrf: s.csrf, expiresAt: s.expiresAt } : null;
+    if (m[1] === 's') return setupPending(u) ? view(u, { mustSetPassword: true, session }) : null;
     // last seen, at most every ten minutes
-    if (!u.last_seen_at || Date.now() - Date.parse(u.last_seen_at) > 10 * 60e3) return seen(u);
-    return view(u);
+    if (!u.last_seen_at || Date.now() - Date.parse(u.last_seen_at) > 10 * 60e3) st.seen.run(now(), u.id);
+    return view(st.byId.get(u.id), { session });
   }
 
   return {

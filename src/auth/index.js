@@ -3,6 +3,7 @@
 export { hashPassword, checkPassword, needsRehash, parseHash, SCRYPT } from './password.js';
 export { makeCode, normalizeCode, CODE_ALPHABET } from './codes.js';
 export { createSessions, newSecret, loadSecret } from './session.js';
+export { createStoredSessions } from './stored.js';
 export { createLimiter } from './limiter.js';
 export { createUsers } from './users.js';
 export { createTokens } from './tokens.js';

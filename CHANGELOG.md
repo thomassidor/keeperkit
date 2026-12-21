@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- `createStoredSessions({ db })`: sessions kept on the server, one per browser, in SQLite or (no db) in memory. The
+  cookie holds a random token, the server its SHA-256 with a CSRF token (`csrfMatches`). Signing out (`clear`) ends
+  that browser's session only; `list`, `end`, `endAll`, `renew`, `prune`; `onEnd` when one ends; `secure: true`
+  forces the Secure flag (a `__Host-` cookie).
+- `createUsers({ sessions })` takes them instead of signed cookies. Then a new code or password, turning a user off
+  and `signOutEverywhere` end their kept sessions, `fromRequest` gives `user.session` ({ id, csrf, expiresAt }), and
+  `renewCookie` renews the same session.
+
 ## 0.4.0
 
 - `createTokens(db, { kinds })`: tokens for programs and links (API tokens, share links, enrollment tokens).

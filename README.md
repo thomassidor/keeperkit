@@ -3,7 +3,7 @@
 Shared building blocks for small self-hosted Node apps, so each app doesn't write them again:
 
 - **`keeperkit/llm`**: ask a model for an answer held to a JSON schema, on the Claude API or through a coding-agent CLI (Claude Code, Codex, Gemini, or a command of your own); a tool loop on the Claude API with budgets, caching and context clearing; model ids, prices and costs in one place.
-- **`keeperkit/auth`**: password hashes, personal sign-in codes, signed session cookies, a limit on wrong tries, users with roles in SQLite, and tokens for programs and links (API tokens, share links, enrollment).
+- **`keeperkit/auth`**: password hashes, personal sign-in codes, signed session cookies or sessions kept on the server, a limit on wrong tries, users with roles in SQLite, and tokens for programs and links (API tokens, share links, enrollment).
 - **`keeperkit/http`**: cookies, HTTPS behind a proxy, and the checks that refuse requests from other websites.
 
 No runtime dependencies. ESM without top-level await (so `require()` works on Node 22.12+), with TypeScript declarations. Node 22.13 or later.
@@ -13,11 +13,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.4.0.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.5.0.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.4.0` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.5.0` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -140,6 +140,31 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - `createLimiter` for the wait after wrong tries.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
 
+### Sessions kept on the server
+
+Signed cookies keep nothing on the server: a restart signs no one out, but signing out on one browser can only end
+every session of that user. With `createStoredSessions`, each browser has a session of its own, kept in SQLite (or
+in memory, when a restart may sign everyone out), with a CSRF token:
+
+```js
+import { createStoredSessions, createUsers } from 'keeperkit/auth';
+
+const sessions = createStoredSessions({ db, cookieName: 'app_session', onEnd: (s, why) => closeStreams(s.id) });
+const users = createUsers(db, { secret, sessions, … });   // the same sign-in as before
+const me = users.fromRequest(req);           // me.session: { id, csrf, expiresAt }
+sessions.csrfMatches(me.session, body._csrf);
+res.setHeader('Set-Cookie', users.clearCookie(req));     // signs out this browser only
+sessions.list(`u${me.id}`);                  // where they're signed in; sessions.end(id) ends one
+```
+
+- **The cookie** holds a random token; the server keeps its SHA-256 (the session's `id`), the subject, the user's
+  session version, a CSRF token, when it was made, last seen and ends, and the browser's User-Agent.
+- **With `createUsers`**, a new code or password, turning a user off and `signOutEverywhere` end their kept
+  sessions (so `onEnd` runs), and `renewCookie` gives the same session more days.
+- **On its own**, `issue`, `read` and `clear` are those of `createSessions`. `secure: true` forces the Secure flag,
+  for a `__Host-` cookie name. Expired sessions are removed as new ones start, at most every ten minutes, or with
+  `prune()`.
+
 ### Tokens for programs and links
 
 For what signs in without a person: an API token for a script, a share link, a live feed, an enrollment token
@@ -218,7 +243,7 @@ Every app with a sign-in moves to keeperkit.
    - `core/research/runner-api.mjs` becomes `runToolLoop()`, with its budgets in `shouldStop` and its transcript in `onTurn`.
    - `usage.mjs` keeps only the Claude Code transcript reader and takes its prices from `keeperkit/llm`.
 4. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its CommonJS. First keeperkit gains:
-   - **Stored sessions:** a row per session, so signing out ends that browser's only, with a CSRF token per session.
+   - **Stored sessions** (in 0.5.0): `createStoredSessions({ db, cookieName: '__Host-tk_session', sameSite: 'Strict', secure: true })`, with its CSRF token per session.
    - **Passkeys:** WebAuthn on `node:crypto`, from Tallykeeper's `lib/webauthn.js` and `lib/passkeys.js`.
    - **Tokens** (in 0.4.0): its API tokens and share and live links are three kinds of `createTokens`, and their hashes carry over.
    - **A limiter across all addresses**, beside the one per address.
@@ -226,7 +251,7 @@ Every app with a sign-in moves to keeperkit.
    Then Tallykeeper's `users` gets keeperkit's columns (`username` becomes `login`, everyone is `admin`, ids are kept for the passkeys). `TK_TRUST_PROXY` becomes `trustProxy`, the login limit uses `limitKey`, and everyone signs in once more. Its CLAUDE.md rule, "maxmind is the only dependency", needs keeperkit added to it.
 5. **Panelkeeper.** First keeperkit gains:
    - **argon2id hashes** in `checkPassword`, on Node 24's `crypto.argon2`. On Node 22 one is refused, not a crash. Its admin hash is in the environment, so it can't be made again as scrypt at a sign-in.
-   - **Stored sessions in memory**, with an id and a callback when one ends, so signing out closes that session's streams. A restart still signs the admin out (Decision 6).
+   - **Stored sessions in memory** (in 0.5.0): `createStoredSessions({ onEnd })` without a db, so signing out closes that session's streams (by `session.id`), and a restart still signs the admin out (Decision 6).
    - **One password check at a time**, with a short queue (8, and 2 per address), so parallel argon2 checks can't use up the memory (Decision 25).
    - **Tokens** (in 0.4.0): its API tokens and enrollment tokens (`consume`) are kinds of `createTokens`.
 
