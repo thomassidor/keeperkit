@@ -182,8 +182,8 @@ The tests need no network, account or key. `test/fake-cli.js` stands in for the 
 Every app with a sign-in moves to keeperkit. Shelfkeeper started on it.
 
 1. **Feedbackkeeper** (on 0.1.0: agents, the password check, sessions, the limiter, `checkRequest`):
-   - Up to 0.3.0. `requestRefusal()` codes replace matching the English refusal, `limitKey(req, { trustProxy })` replaces the connection's address, and `loadSecret` replaces its own key file.
-   - It keeps its one shared password and its own renewal: it has no users table.
+   - On 0.3.0 (feedbackkeeper#22): `requestRefusal()` codes instead of matching the English refusal, and `limitKey(req, { trustProxy })` instead of the connection's address.
+   - It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
 2. **Familykeeper:**
    - The photo dating, geocoding and planner calls become `llm.ask()`, with zod schemas through `z.toJSONSchema()`.
    - `core/research/runner-api.mjs` becomes `runToolLoop()`, with its budgets in `shouldStop` and its transcript in `onTurn`.
