@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { makeCode, normalizeCode } from './codes.js';
 import { checkPassword, hashPassword, needsRehash } from './password.js';
 import { createCheckQueue } from './checks.js';
+import { createPasskeyStore } from './passkeys.js';
 import { createSessions } from './session.js';
 
 // thrown for bad input: an HTTP status, a code an app can word its own message for, and an English message
@@ -38,7 +39,7 @@ const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLo
 export function createUsers(db, {
   secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',
   trustProxy = true, minPasswordLength = 10, setupHours = 24, secretColumns = [], sessions: given = null,
-  checks: givenChecks,
+  checks: givenChecks, passkeys: passkeyOptions = null,
 } = {}) {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
   if (!roles.length) throw new Error('Give at least one role.');
@@ -338,7 +339,14 @@ export function createUsers(db, {
     return view(st.byId.get(u.id), { session });
   }
 
+  // passkeys (passkeys.js), when asked for: { name } of the site, and the table (passkeys by default)
+  const passkeys = passkeyOptions && createPasskeyStore(db, {
+    name: passkeyOptions.name, table: passkeyOptions.table, usersTable: table,
+    hooks: { user: (id) => { const u = st.byId.get(Number(id)); return usable(u) ? u : null; }, seen },
+  });
+
   return {
+    ...(passkeys || {}),
     roles, atLeast, add, resetCode, removeCode, setPassword, update, setDisabled, signOutEverywhere, get, list,
     countAtLeast, actorName, signInWithCode, signInWithPassword, cookieFor, clearCookie, renewCookie, fromRequest,
     issueSetupCode, ensureAdmin, signInWithSetupCode,

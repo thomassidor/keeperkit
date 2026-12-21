@@ -134,7 +134,22 @@ export function createUsers(db: SqliteDatabase, options: {
   sessions?: StoredSessions;
   /** Password checks take turns here (default createCheckQueue()); false turns the cap off. */
   checks?: CheckQueue | false;
-}): Users;
+  /** Passkeys, with the site's name (shown by the browser) and their table (passkeys by default). */
+  passkeys?: { name: string; table?: string };
+}): Users & Partial<Passkeys>;
+
+export interface Passkey { id: number; name: string; createdAt: string; lastUsedAt: string | null }
+/** createUsers({ passkeys }) adds these. `origin` is the site's own address (https, or localhost). */
+export interface Passkeys {
+  registrationOptions(userId: number, options: { origin: string }): Record<string, unknown>;
+  register(userId: number, response: { clientDataJSON: string; attestationObject: string }, options: { origin: string; name?: string }): Passkey;
+  signInOptions(options: { origin: string }): Record<string, unknown>;
+  /** The user, or null; an expired challenge throws passkey_expired. */
+  signIn(response: { id: string; clientDataJSON: string; authenticatorData: string; signature: string; userHandle?: string }, options: { origin: string }): User | null;
+  listPasskeys(userId: number): Passkey[];
+  removePasskey(userId: number, id: number): boolean;
+  renamePasskey(userId: number, id: number, name: string): boolean;
+}
 
 export interface TokenKind {
   /** What every token of this kind starts with, like "app_": it shows the kind, and no prefix may start another. */

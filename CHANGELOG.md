@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- Passkeys: `createUsers({ passkeys: { name } })` adds `registrationOptions`, `register`, `signInOptions`, `signIn`,
+  `listPasskeys`, `removePasskey` and `renamePasskey`. WebAuthn without attestation on `node:crypto` (from
+  Tallykeeper's `lib/webauthn.js`, with its tests); discoverable passkeys, one random user handle per user, challenges
+  used once. A passkey signs in only a user who is still on. Errors: `passkey_expired`, `passkey_failed`,
+  `passkey_taken`. Tallykeeper's `passkeys` table carries over.
+
 ## 0.6.0
 
 - `createCheckQueue({ running, waiting, perKey })`: a cap on password checks, 2 at a time, 16 waiting and 2 from one key
