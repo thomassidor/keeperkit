@@ -125,6 +125,33 @@ const me = users.fromRequest(req);          // the user, or null; me.row has the
   - `createLimiter` for the wait after wrong tries.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
 
+### Choosing a password on first sign-in
+
+No app needs a password hash in a secret. At start-up, ask for the first admin, and show the code that comes back
+once, where the box's owner sees it (the app's log):
+
+```js
+const setup = await users.ensureAdmin({ login: process.env.ADMIN_LOGIN || 'admin', name: 'Admin' });
+if (setup) console.log(`First sign-in: ${setup.setupCode} (until ${setup.expiresAt}). Use it on the sign-in page to choose the admin's password.`);
+```
+
+While no admin has a password, every start gives a new code (the last one shown is the one that works); once one
+has, `ensureAdmin` returns null. Someone added later gets one the same way, to hand over:
+`await users.add({ name, login, setup: true })` or `users.issueSetupCode(id)` (a forgotten password). A code lasts
+24 hours (`setupHours`).
+
+What the app does with it:
+
+1. **The sign-in page** takes a setup code as well as a password (one field, or a link "I have a setup code").
+   `await users.signInWithSetupCode(code)` gives the user with `mustSetPassword: true`; sign them in with
+   `users.cookieFor(req, user)`. That session lasts as long as the code.
+2. **Every request:** when `users.fromRequest(req)?.mustSetPassword`, allow only the "choose your password" page and
+   its form (and signing out); send everything else there.
+3. **Choose your password:** a page with the login name, a new password typed twice, and the rule
+   (`minPasswordLength`, 10). On submit, `await users.setPassword(user.id, password)`, then sign them in again,
+   `res.setHeader('Set-Cookie', users.cookieFor(req, await users.signInWithPassword(user.login, password)))`. The
+   code stops working, and so does the setup session.
+
 With Fastify, pass `request.raw` where a Node request is wanted.
 
 ## Testing

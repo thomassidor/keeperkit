@@ -32,6 +32,10 @@ export interface User {
   id: number; name: string; role: string; note: string | null; login: string | null;
   createdAt: string; createdBy: string | null; disabledAt: string | null; lastSeenAt: string | null;
   hasCode: boolean; hasPassword: boolean;
+  /** A setup code that still works, and until when. */
+  hasSetupCode: boolean; setupExpiresAt: string | null;
+  /** Signed in with a setup code: allow nothing but choosing a password (setPassword), then cookieFor again. */
+  mustSetPassword: boolean;
   /** "user:<id>", for a change log. */
   actor: string;
   /** Every column but the secret ones, the app's own columns too. */
@@ -42,7 +46,11 @@ export interface UserError extends Error { status: number }
 export interface Users {
   roles: string[];
   atLeast(role: string, need: string): boolean;
-  add(user: { name: string; role?: string; note?: string | null; login?: string | null; password?: string | null; code?: boolean }, by?: string | null): Promise<{ user: User; code: string | null }>;
+  add(user: { name: string; role?: string; note?: string | null; login?: string | null; password?: string | null; setup?: boolean; code?: boolean }, by?: string | null): Promise<{ user: User; code: string | null; setupCode: string | null; expiresAt: string | null }>;
+  issueSetupCode(id: number, options?: { hours?: number }): { user: User; setupCode: string; expiresAt: string };
+  /** null once an admin has a password; else a fresh setup code for the (made if missing) admin. */
+  ensureAdmin(options: { login: string; name?: string; role?: string; hours?: number }): Promise<{ user: User; setupCode: string; expiresAt: string } | null>;
+  signInWithSetupCode(code: string): Promise<User | null>;
   resetCode(id: number): { user: User; code: string };
   removeCode(id: number): User;
   setPassword(id: number, password: string | null): Promise<User>;
@@ -63,4 +71,6 @@ export interface Users {
 export function createUsers(db: SqliteDatabase, options: {
   secret: string; roles?: string[]; table?: string; cookieName?: string; days?: number | Record<string, number>;
   sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: boolean; minPasswordLength?: number;
+  /** How long a setup code lasts (24). */
+  setupHours?: number;
 }): Users;
