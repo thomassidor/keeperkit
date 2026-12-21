@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- `createTokens(db, { kinds })`: tokens for programs and links (API tokens, share links, enrollment tokens).
+  Random, shown once, kept as their SHA-256; with a kind (its prefix), a name, a scope, a subject, an expiry and a
+  number of uses. `find`, `fromRequest` (a Bearer header), `consume` (one use; never the last one twice), `list`,
+  `get` and `revoke`. Errors carry a `code`. A token made before carries over by its hash.
+
 ## 0.3.1
 
 - `trustProxy: 'private'` no longer trusts 100.64.0.0/10 (Tailscale, carrier NAT) or link-local addresses
