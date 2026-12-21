@@ -23,6 +23,37 @@ export interface Sessions {
 }
 export function createSessions(options: { secret: string; cookieName?: string; days?: number; sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: TrustProxy }): Sessions;
 
+export interface StoredSession {
+  /** The SHA-256 of the cookie's token: names the session, and is no token itself. */
+  id: string; subject: string; version: number;
+  /** For forms and requests that change things: compare with csrfMatches. */
+  csrf: string;
+  expires: number; createdAt: string; expiresAt: string; lastSeenAt: string | null; userAgent: string | null;
+}
+export interface StoredSessions extends Sessions {
+  stored: true;
+  start(req: IncomingMessage, session: { subject: string; version?: number; days?: number }): { cookie: string; session: StoredSession };
+  read(req: IncomingMessage): StoredSession | null;
+  /** Signing out: ends this browser's session; the Set-Cookie value that removes the cookie. */
+  clear(req: IncomingMessage): string;
+  /** The same session for `days` more: the Set-Cookie value, or null. */
+  renew(req: IncomingMessage, options?: { days?: number }): string | null;
+  csrfMatches(session: { csrf?: string } | null | undefined, given: unknown): boolean;
+  list(subject: string): StoredSession[];
+  end(id: string): boolean;
+  endAll(subject: string, options?: { except?: string | null }): number;
+  prune(): void;
+}
+/** Sessions kept in SQLite (db), or in memory without one. onEnd runs when one ends: signed out, ended, expired. */
+export function createStoredSessions(options?: {
+  db?: SqliteDatabase | null; table?: string; cookieName?: string; days?: number; sameSite?: 'Strict' | 'Lax' | 'None';
+  trustProxy?: TrustProxy;
+  /** Force the Secure flag (true for a __Host- cookie), instead of HTTPS as the request says. */
+  secure?: boolean;
+  onEnd?: (session: StoredSession, why: 'signed-out' | 'ended' | 'expired') => void;
+  now?: () => number;
+}): StoredSessions;
+
 export interface Limiter { wait(key: string): number; fail(key: string): void; ok(key: string): void }
 export function createLimiter(options?: { max?: number; windowMs?: number; backoffMs?: number; maxDelayMs?: number; now?: () => number }): Limiter;
 
@@ -41,6 +72,8 @@ export interface User {
   mustSetPassword: boolean;
   /** "user:<id>", for a change log. */
   actor: string;
+  /** From fromRequest with stored sessions: this browser's session, and its CSRF token. */
+  session: { id: string; csrf: string; expiresAt: string } | null;
   /** Every column but the secret ones, the app's own columns too. */
   row: Record<string, unknown>;
 }
@@ -89,6 +122,8 @@ export function createUsers(db: SqliteDatabase, options: {
   secretColumns?: string[];
   /** How long a setup code lasts (24). */
   setupHours?: number;
+  /** Sessions kept on the server (createStoredSessions) instead of signed cookies. */
+  sessions?: StoredSessions;
 }): Users;
 
 export interface TokenKind {
