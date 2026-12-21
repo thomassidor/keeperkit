@@ -5,6 +5,8 @@ Shared building blocks for small self-hosted Node apps, so each app doesn't writ
 - **`keeperkit/llm`**: ask a model for an answer held to a JSON schema, on the Claude API or through a coding-agent CLI (Claude Code, Codex, Gemini, or a command of your own); a tool loop on the Claude API with budgets, caching and context clearing; model ids, prices and costs in one place.
 - **`keeperkit/auth`**: password hashes, personal sign-in codes, signed session cookies or sessions kept on the server, a limit on wrong tries, users with roles in SQLite, and tokens for programs and links (API tokens, share links, enrollment).
 - **`keeperkit/http`**: cookies, HTTPS behind a proxy, and the checks that refuse requests from other websites.
+- **`keeperkit/mcp`** and **`keeperkit/oauth`**: an app's own tools as an MCP server, over HTTP or stdio, and the OAuth
+  sign-in that lets Claude (claude.ai, the apps, Claude Code) connect to it as a custom connector.
 
 No runtime dependencies. ESM without top-level await (so `require()` works on Node 22.12+), with TypeScript declarations. Node 22.13 or later.
 
@@ -246,6 +248,82 @@ What the app does with it:
    session.
 
 With Fastify, pass `request.raw` where a Node request is wanted.
+
+## `keeperkit/mcp` and `keeperkit/oauth`
+
+An app's own tools for Claude, as a custom connector: added once in claude.ai (Settings → Connectors), they work in
+the web app, the desktop and mobile apps and Claude Code. The app's own sign-in decides who may connect.
+
+```js
+import { createMcp } from 'keeperkit/mcp';
+import { createOAuth } from 'keeperkit/oauth';
+
+const mcp = createMcp({
+  name: 'tallykeeper', version: pkg.version, instructions: 'Tools for the household accounts.',
+  tools: [{
+    name: 'balance', description: 'The balance of an account.',
+    inputSchema: { type: 'object', properties: { account: { type: 'string' } }, required: ['account'] },
+    run: ({ account }, ctx) => `${balanceOf(account, ctx.user)} kr.`,
+  }],
+});
+const oauth = createOAuth(db, {
+  issuer: 'https://tally.example.com',        // the app's public origin
+  scopes: { accounts: 'Read and change the accounts' },
+  onAuthorize(req, res, request) {           // the app's page: sign in first, then Allow or Deny
+    const me = users.fromRequest(req);
+    if (!me) return redirect(res, `/login?next=${encodeURIComponent(req.url)}`);
+    if (me.role !== 'admin') return page(res, 403, 'Only an admin can connect an app.');
+    page(res, 200, consentForm(request, me.session.csrf));   // shows request.client.name and .redirectHost
+  },
+});
+
+// every request, before the app's own routes and its cross-site check (these carry no cookie):
+if (await oauth.handle(req, res)) return;
+if (url.pathname === '/mcp') {
+  const caller = oauth.verify(req);          // { subject, scopes, client: { id, name }, grantId, label } or null
+  if (!caller) return oauth.unauthorized(req, res);
+  const user = users.get(caller.subject);    // still there, still allowed?
+  if (!user?.active) return oauth.unauthorized(req, res);
+  return mcp.handle(req, res, { ctx: { user, client: caller.client } });
+}
+// the consent form's POST /oauth/authorize, after the app's session and CSRF checks:
+const { redirect: to } = body.allow ? oauth.approve(body.id, { subject: String(me.id), label: me.name }) : oauth.deny(body.id);
+redirect(res, to);
+```
+
+- **The MCP server** answers `initialize`, `ping`, `tools/list` and `tools/call`.
+  - **Over HTTP** (`handle`) it is Streamable HTTP without sessions or a stream: each POST gets one JSON answer, so a
+    restart loses nothing. GET and DELETE answer 405, which the spec allows. An `MCP-Protocol-Version` it doesn't know
+    gets a 400, and an Origin header that isn't the request's host (or one of `origins`) gets a 403 against DNS
+    rebinding.
+  - **Over stdio** (`serveStdio`) for Claude Code on the same machine: `claude mcp add app -- node bin/app.js mcp`.
+  - **A tool** returns a string, `{ text, image: { data, mimeType }, isError }` or a whole MCP result. A throw is an
+    error result with its message, which the model reads (`onError` sees it too). `tools` can be a function of `ctx`
+    to show a caller fewer tools; `ctx.protocolVersion` is the version in use.
+- **The OAuth server** is what Claude's connector expects:
+  - **Discovery:** a 401 with `WWW-Authenticate: Bearer resource_metadata=…` (`challenge`, `unauthorized`), the
+    protected resource metadata at `/.well-known/oauth-protected-resource` (and `…/mcp`), and the authorization server
+    metadata at `/.well-known/oauth-authorization-server`.
+  - **Clients:** Claude registers itself (`/oauth/register`, at most `registrationsPerHour` per address, 20), or uses
+    a client id that is the URL of its metadata document (CIMD). Those are fetched only from `clientMetadataHosts`
+    (`['claude.ai']`; `'*'` for any, `[]` for none). Redirects go to https, or to http on localhost on any port (Claude
+    Code), with localhost and 127.0.0.1 counted the same.
+  - **Sign-in:** `GET /oauth/authorize` checks the client, the redirect, PKCE (S256 only) and the `resource`, then
+    calls `onAuthorize` with the request. An unknown client or redirect gets an error page, never a redirect. The app
+    answers with `approve(id, { subject, scopes, label })` or `deny(id)`, and sends the browser to the redirect it
+    gets. A request waits 10 minutes (`requestMinutes`) and is answered once.
+  - **Tokens:** `/oauth/token` takes form or JSON bodies, with public clients (PKCE alone) and secrets by Basic or
+    in the body. Access tokens last an hour (`accessMinutes`). Refresh tokens last 30 days from each use
+    (`refreshDays`) and rotate. A used refresh token sent again within a minute gets a new pair (a retry); later, it
+    ends the whole grant. So does a code used twice. `/oauth/revoke` ends a grant by its refresh token.
+  - **Grants:** each Allow is a grant, with the client's name, its redirect host, the subject and `label`.
+    `grants({ subject })` lists them for a "connected apps" page; `revokeGrant(id)` and `revokeAll(subject)` end them
+    at once. A user turned off or a new password should call `revokeAll`.
+  - **The tables** are `oauth_clients`, `oauth_grants` and `oauth_tokens` (`table`), created if missing. Tokens are
+    random and kept as SHA-256 only.
+- **Claude's side:** the connector's URL is the MCP endpoint (`https://tally.example.com/mcp`). claude.ai connects
+  from Anthropic's servers, so the app must be reachable from the internet, and Claude's callback is
+  `https://claude.ai/api/mcp/auth_callback`. A tool call may take up to about 4 minutes there.
 
 ## Testing
 

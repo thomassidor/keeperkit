@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0
+
+- `keeperkit/mcp`: `createMcp({ name, version, instructions, tools })`, an MCP server for an app's own tools without
+  the SDK. `handle(req, res, { ctx })` is Streamable HTTP (POST, a JSON answer to each request, 202 for
+  notifications, 405 for GET and DELETE, 400 for an unknown `MCP-Protocol-Version`, 403 for a foreign Origin);
+  `serveStdio()` is the same over stdio; `handleMessage()` for any other transport. A tool's `run(args, ctx)`
+  returns text, `{ text, image }` or a whole result, and a throw is an error result the model reads. `tools` can be a
+  function of `ctx`, so callers can see fewer tools.
+- `keeperkit/oauth`: `createOAuth(db, { issuer, scopes, onAuthorize })`, an OAuth 2.1 authorization server so Claude
+  (claude.ai, the apps and Claude Code) can connect as a custom connector, with the app's own sign-in deciding who
+  may. The metadata (RFC 9728, RFC 8414), dynamic client registration (RFC 7591, limited per address), client
+  metadata documents (CIMD, from `clientMetadataHosts`: claude.ai by default), the code flow with PKCE S256 only,
+  `resource` (RFC 8707), refresh tokens that rotate (a used one later ends the grant), revocation (RFC 7009),
+  `verify(req)` and the 401 `challenge()`. Grants are listed and revoked (`grants`, `revokeGrant`, `revokeAll`);
+  tokens are kept as SHA-256 only.
+
 ## 0.7.0
 
 - Passkeys: `createUsers({ passkeys: { name } })` adds `registrationOptions`, `register`, `signInOptions`, `signIn`,
