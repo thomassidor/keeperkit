@@ -90,3 +90,47 @@ export function createUsers(db: SqliteDatabase, options: {
   /** How long a setup code lasts (24). */
   setupHours?: number;
 }): Users;
+
+export interface TokenKind {
+  /** What every token of this kind starts with, like "app_": it shows the kind, and no prefix may start another. */
+  prefix: string;
+  /** When given, every token of this kind has one of these. */
+  scopes?: string[];
+  /** Defaults for create(): hours until it expires, and how many uses it has (none: no limit). */
+  hours?: number | null;
+  maxUses?: number | null;
+}
+export interface TokenInfo {
+  id: number; kind: string; name: string; scope: string | null;
+  /** What the token is for (a site's id, say), as text. */
+  subject: string | null;
+  createdAt: string; createdBy: string | null; expiresAt: string | null;
+  maxUses: number | null; useCount: number; lastUsedAt: string | null; revokedAt: string | null;
+  /** Not revoked, expired or used up. */
+  active: boolean;
+  /** Every column but the hash, the app's own too. */
+  row: Record<string, unknown>;
+}
+/** Thrown for bad input, with an HTTP status (400, 404) and a code. */
+export interface TokenError extends Error {
+  status: number;
+  code: 'bad_kind' | 'name_missing' | 'name_too_long' | 'bad_scope' | 'bad_hours' | 'bad_max_uses' | 'no_token';
+  kinds?: string[]; scopes?: string[]; max?: number;
+}
+export interface Tokens {
+  kinds: Record<string, TokenKind>;
+  /** A new token: show `token` once, only its hash is kept. */
+  create(token: { kind: string; name: string; scope?: string | null; subject?: string | number | null; hours?: number | null; maxUses?: number | null }, by?: string | null): { token: string; info: TokenInfo };
+  /** The token's info, or null (unknown, another kind or scope, revoked, expired, used up). Stamps last used. */
+  find(token: string | null | undefined, options: { kind: string; scope?: string | null }): TokenInfo | null;
+  /** One use of the token, or null when it has none left. */
+  consume(token: string | null | undefined, options: { kind: string; scope?: string | null }): TokenInfo | null;
+  /** The token in "Authorization: Bearer <token>", as find() gives it. */
+  fromRequest(req: IncomingMessage | { headers: Record<string, unknown> }, options: { kind: string; scope?: string | null }): TokenInfo | null;
+  list(options?: { kind?: string; subject?: string | number | null; includeRevoked?: boolean }): TokenInfo[];
+  get(id: number): TokenInfo | null;
+  revoke(id: number): TokenInfo;
+  /** The SHA-256 hex a token is kept as, for moving tokens made before. */
+  hashOf(token: string): string;
+}
+export function createTokens(db: SqliteDatabase, options: { kinds: Record<string, TokenKind>; table?: string; touchEveryMs?: number; now?: () => number }): Tokens;

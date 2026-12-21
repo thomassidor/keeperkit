@@ -3,7 +3,7 @@
 Shared building blocks for small self-hosted Node apps, so each app doesn't write them again:
 
 - **`keeperkit/llm`**: ask a model for an answer held to a JSON schema, on the Claude API or through a coding-agent CLI (Claude Code, Codex, Gemini, or a command of your own); a tool loop on the Claude API with budgets, caching and context clearing; model ids, prices and costs in one place.
-- **`keeperkit/auth`**: password hashes, personal sign-in codes, signed session cookies, a limit on wrong tries, and users with roles in SQLite.
+- **`keeperkit/auth`**: password hashes, personal sign-in codes, signed session cookies, a limit on wrong tries, users with roles in SQLite, and tokens for programs and links (API tokens, share links, enrollment).
 - **`keeperkit/http`**: cookies, HTTPS behind a proxy, and the checks that refuse requests from other websites.
 
 No runtime dependencies. ESM without top-level await (so `require()` works on Node 22.12+), with TypeScript declarations. Node 22.13 or later.
@@ -13,11 +13,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.3.1.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.4.0.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.3.1` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.4.0` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -140,6 +140,36 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - `createLimiter` for the wait after wrong tries.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
 
+### Tokens for programs and links
+
+For what signs in without a person: an API token for a script, a share link, a live feed, an enrollment token
+for a device. A token is random (32 bytes), shown once, and kept as its SHA-256 only.
+
+```js
+import { createTokens } from 'keeperkit/auth';
+
+const tokens = createTokens(db, { kinds: {
+  api: { prefix: 'app_api_', scopes: ['read', 'write'] },  // each of these has one of the scopes
+  share: { prefix: 'app_share_' },
+  enroll: { prefix: 'app_enr_', hours: 24, maxUses: 1 },  // defaults for this kind
+} });
+const { token, info } = tokens.create({ kind: 'share', name: 'For the board', subject: site.id }, me.actor);   // show token once
+tokens.fromRequest(req, { kind: 'api', scope: 'read' });   // Authorization: Bearer app_api_…, or null
+tokens.find(linkToken, { kind: 'share' })?.subject;        // the site a share link shows
+tokens.consume(enrollToken, { kind: 'enroll' });           // one use, or null when none is left
+tokens.list({ kind: 'share', subject: site.id });          // for a settings page; never the hashes
+tokens.revoke(info.id);
+```
+
+- **A token** has a kind, a name, a scope, a subject (what it is for, as text), an expiry, a number of uses, and when
+  it was last used (stamped at most once a minute). `find` gives null for one that is unknown, of another kind or
+  scope, revoked, expired or used up. `consume` takes one use, and two requests can't both take the last one.
+- **The table** (`tokens` by default, or `table`) is created if missing, like the users table: an app's own columns
+  are left alone and come back in `info.row`. A token made before carries over by copying its SHA-256 hex
+  (`hashOf`).
+- **Errors** carry a `code`: `bad_kind`, `name_missing`, `name_too_long`, `bad_scope`, `bad_hours`, `bad_max_uses` or
+  `no_token`.
+
 ### Choosing a password on first sign-in
 
 No app needs a password hash in a secret. At start-up, ask for the first admin, and show the code that comes back
@@ -179,34 +209,30 @@ The tests need no network, account or key. `test/fake-cli.js` stands in for the 
 
 ## Moving the apps over
 
-Every app with a sign-in moves to keeperkit. Shelfkeeper started on it.
+Every app with a sign-in moves to keeperkit.
 
-1. **Feedbackkeeper** (on 0.1.0: agents, the password check, sessions, the limiter, `checkRequest`):
-   - On 0.3.0 (feedbackkeeper#22): `requestRefusal()` codes instead of matching the English refusal, and `limitKey(req, { trustProxy })` instead of the connection's address.
-   - It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
-2. **Familykeeper:**
+1. **Shelfkeeper** started on it, and is on 0.3.1 (shelfkeeper#6).
+2. **Feedbackkeeper** is on 0.3.0 (feedbackkeeper#22): the password check, sessions, the limiter (`limitKey`) and `requestRefusal()`. It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
+3. **Familykeeper's** sign-in is on 0.3.1 (familykeeper#64, #67). Still to move:
    - The photo dating, geocoding and planner calls become `llm.ask()`, with zod schemas through `z.toJSONSchema()`.
    - `core/research/runner-api.mjs` becomes `runToolLoop()`, with its budgets in `shouldStop` and its transcript in `onTurn`.
    - `usage.mjs` keeps only the Claude Code transcript reader and takes its prices from `keeperkit/llm`.
-   - `server/auth.mjs` becomes `createUsers(db, { secret: <session_secret>, cookieName: 'ft_session', roles: ['viewer', 'contributor', 'admin'], days: { viewer: 90, contributor: 60, admin: 30 }, secretColumns: ['calendar_key'], trustProxy: <TRUST_PROXY> })`. Its users, codes and sessions carry over.
-   - It keeps its own columns (the person link, calendar key and digest), its first admin with a code, `actorName` for `cli` and `server`, and its audit log.
-   - `backup --no-secrets` also empties `password_hash`, `setup_lookup` and `setup_hash`, which keeperkit adds.
-3. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its CommonJS. First keeperkit gains:
+4. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its CommonJS. First keeperkit gains:
    - **Stored sessions:** a row per session, so signing out ends that browser's only, with a CSRF token per session.
    - **Passkeys:** WebAuthn on `node:crypto`, from Tallykeeper's `lib/webauthn.js` and `lib/passkeys.js`.
-   - **Tokens:** `createTokens(db, { prefix })`, made random, kept as SHA-256, shown once, named, scoped, revocable, with when last used. Tallykeeper's API tokens and share and live links are three of them.
+   - **Tokens** (in 0.4.0): its API tokens and share and live links are three kinds of `createTokens`, and their hashes carry over.
    - **A limiter across all addresses**, beside the one per address.
 
    Then Tallykeeper's `users` gets keeperkit's columns (`username` becomes `login`, everyone is `admin`, ids are kept for the passkeys). `TK_TRUST_PROXY` becomes `trustProxy`, the login limit uses `limitKey`, and everyone signs in once more. Its CLAUDE.md rule, "maxmind is the only dependency", needs keeperkit added to it.
-4. **Panelkeeper.** First keeperkit gains:
+5. **Panelkeeper.** First keeperkit gains:
    - **argon2id hashes** in `checkPassword`, on Node 24's `crypto.argon2`. On Node 22 one is refused, not a crash. Its admin hash is in the environment, so it can't be made again as scrypt at a sign-in.
    - **Stored sessions in memory**, with an id and a callback when one ends, so signing out closes that session's streams. A restart still signs the admin out (Decision 6).
    - **One password check at a time**, with a short queue (8, and 2 per address), so parallel argon2 checks can't use up the memory (Decision 25).
-   - **Tokens**, as for Tallykeeper: its API tokens and enrollment tokens.
+   - **Tokens** (in 0.4.0): its API tokens and enrollment tokens (`consume`) are kinds of `createTokens`.
 
    Then its sign-in is `checkPassword` against `PK_ADMIN_PASSWORD_HASH`, and `checkRequest(request.raw, { requireOrigin: true, trustProxy: PK_TRUST_PROXY })` (both in 0.3.0). Device secrets, the maintenance PIN and RTSP tickets stay its own.
-5. **New apps** start on it.
-6. **Widgetkeeper** stays as it is: it's a Homey app, with sessions in the URL and secrets in Homey's settings.
+6. **New apps** start on it.
+7. **Widgetkeeper** stays as it is: it's a Homey app, with sessions in the URL and secrets in Homey's settings.
 
 ## License
 
