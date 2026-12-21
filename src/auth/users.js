@@ -1,0 +1,233 @@
+// People who can sign in, in a SQLite table (node:sqlite's DatabaseSync, or anything with the same
+// prepare/exec): a name, a role, and a personal code, a login name with a password, or both. Users are
+// turned off, never deleted, so a change log can always name who made a change. Sessions are signed
+// cookies (session.js) carrying the user's session version: a new code or password, or turning a user
+// off, signs out every session they had. The role is read on every request, so a new role counts at once.
+//
+//   const users = createUsers(db, { secret, roles: ['viewer', 'admin'], cookieName: 'app_session' })
+//   const { user, code } = users.add({ name: 'Ada', role: 'admin' })       // show the code once
+//   const user = await users.signInWithCode(typed)                        // or signInWithPassword(login, pw)
+//   res.setHeader('Set-Cookie', users.cookieFor(req, user))
+//   users.fromRequest(req)                                                // the user, or null
+//
+// The table (default "users") is created if missing. An app may keep columns of its own on it: they are
+// left alone, and come back in user.row. A table an app made before is fine too: missing columns are added.
+// Codes and cookies are made the way familykeeper made them (HMAC lookup "user-code:<code>", cookie
+// "u<id>.<expiry>.<version>.<signature>"), so its users and sessions carry over with the same secret.
+import crypto from 'node:crypto';
+import { makeCode, normalizeCode } from './codes.js';
+import { checkPassword, hashPassword, needsRehash } from './password.js';
+import { createSessions } from './session.js';
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+const now = () => new Date().toISOString();
+const SECRET_COLUMNS = new Set(['code_lookup', 'code_hash', 'password_hash']);
+
+// the columns this module uses, as they can be added to an existing table
+const COLUMNS = {
+  note: 'TEXT', login: 'TEXT', password_hash: 'TEXT', code_lookup: 'TEXT', code_hash: 'TEXT',
+  session_version: 'INTEGER NOT NULL DEFAULT 1', created_by: 'TEXT', disabled_at: 'TEXT', last_seen_at: 'TEXT',
+};
+
+const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLowerCase();
+
+export function createUsers(db, {
+  secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',
+  trustProxy = true, minPasswordLength = 10,
+} = {}) {
+  if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
+  if (!roles.length) throw new Error('Give at least one role.');
+  const rank = Object.fromEntries(roles.map((r, i) => [r, i + 1]));
+  const sessions = createSessions({ secret, cookieName, days: 30, sameSite, trustProxy });
+  const daysFor = (role) => (typeof days === 'object' ? days[role] ?? 30 : days);
+
+  db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, note TEXT, login TEXT,
+    password_hash TEXT, code_lookup TEXT, code_hash TEXT, session_version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL, created_by TEXT, disabled_at TEXT, last_seen_at TEXT)`);
+  const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  for (const [col, type] of Object.entries(COLUMNS)) if (!have.has(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_login ON ${table}(login)`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_code_lookup ON ${table}(code_lookup)`);
+
+  const q = (sql) => db.prepare(sql);
+  const st = {
+    byId: q(`SELECT * FROM ${table} WHERE id = ?`),
+    byLookup: q(`SELECT * FROM ${table} WHERE code_lookup = ?`),
+    byLogin: q(`SELECT * FROM ${table} WHERE login = ?`),
+    all: q(`SELECT * FROM ${table} ORDER BY disabled_at IS NOT NULL, name COLLATE NOCASE`),
+    insert: q(`INSERT INTO ${table} (name, role, note, login, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)`),
+    setCode: q(`UPDATE ${table} SET code_lookup = ?, code_hash = ?, session_version = session_version + 1 WHERE id = ?`),
+    dropCode: q(`UPDATE ${table} SET code_lookup = NULL, code_hash = NULL, session_version = session_version + 1 WHERE id = ?`),
+    setPassword: q(`UPDATE ${table} SET password_hash = ?, session_version = session_version + 1 WHERE id = ?`),
+    rehash: q(`UPDATE ${table} SET password_hash = ? WHERE id = ?`),
+    update: q(`UPDATE ${table} SET name = ?, role = ?, note = ?, login = ? WHERE id = ?`),
+    disable: q(`UPDATE ${table} SET disabled_at = ?, session_version = session_version + 1 WHERE id = ?`),
+    enable: q(`UPDATE ${table} SET disabled_at = NULL WHERE id = ?`),
+    bump: q(`UPDATE ${table} SET session_version = session_version + 1 WHERE id = ?`),
+    seen: q(`UPDATE ${table} SET last_seen_at = ? WHERE id = ?`),
+    activeWith: q(`SELECT role, COUNT(*) n FROM ${table} WHERE disabled_at IS NULL GROUP BY role`),
+  };
+
+  const lookupOf = (code) => crypto.createHmac('sha256', String(secret)).update(`user-code:${normalizeCode(code)}`).digest('hex');
+  // a code's hash: scrypt on the normalized code; "salt:hex" is how familykeeper stored it (scrypt's defaults)
+  const codeHash = (code) => { const salt = crypto.randomBytes(16).toString('hex'); return `${salt}:${crypto.scryptSync(normalizeCode(code), salt, 32).toString('hex')}`; };
+  const codeMatches = (code, stored) => {
+    const [salt, h] = String(stored || '').split(':');
+    if (!salt || !h) return false;
+    const a = crypto.scryptSync(normalizeCode(code), salt, 32), b = Buffer.from(h, 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+
+  /** What may be shown of a user: never the secret columns. row has every other column, the app's own too. */
+  function view(u) {
+    if (!u) return null;
+    const row = Object.fromEntries(Object.entries(u).filter(([k]) => !SECRET_COLUMNS.has(k)));
+    return {
+      id: u.id, name: u.name, role: u.role, note: u.note ?? null, login: u.login ?? null,
+      createdAt: u.created_at, createdBy: u.created_by ?? null, disabledAt: u.disabled_at ?? null, lastSeenAt: u.last_seen_at ?? null,
+      hasCode: Boolean(u.code_hash), hasPassword: Boolean(u.password_hash), actor: `user:${u.id}`, row,
+    };
+  }
+  const must = (id) => { const u = st.byId.get(Number(id)); if (!u) throw httpError(404, 'No such user.'); return u; };
+
+  const cleanName = (name) => {
+    const n = String(name ?? '').replace(/\s+/g, ' ').trim();
+    if (!n) throw httpError(400, 'Give the person a name.');
+    if (n.length > 80) throw httpError(400, 'A name can be at most 80 characters.');
+    return n;
+  };
+  const cleanRole = (role) => { if (!rank[role]) throw httpError(400, `The role must be ${roles.join(', ')}.`); return role; };
+  const cleanNote = (note) => (note ? String(note).slice(0, 300) : null);
+  const cleanLogin = (login, id = null) => {
+    if (login == null || login === '') return null;
+    const l = normalLogin(login);
+    if (!/^[\p{L}\p{N}._@+-]{2,100}$/u.test(l)) throw httpError(400, 'A login name is 2 to 100 letters, digits or . _ @ + -, no spaces.');
+    const other = st.byLogin.get(l);
+    if (other && other.id !== id) throw httpError(409, 'Someone else has that login name.');
+    return l;
+  };
+  const checkLength = (password) => {
+    if (String(password ?? '').length < minPasswordLength) throw httpError(400, `A password needs at least ${minPasswordLength} characters.`);
+  };
+  function newCode() {
+    for (;;) { const code = makeCode(); if (!st.byLookup.get(lookupOf(code))) return code; }
+  }
+
+  /** Whether `role` may do what `need` may do (roles are in rising order). */
+  const atLeast = (role, need) => (rank[role] || 0) >= (rank[need] || Infinity);
+
+  /**
+   * Add a person. With a password (and a login name), they sign in with those; with code: true (the default
+   * without a password), they get a personal code. Returns { user, code }: show the code once, it isn't kept.
+   */
+  async function add({ name, role = roles[0], note = null, login = null, password = null, code = password == null }, by = null) {
+    const n = cleanName(name), r = cleanRole(role), l = cleanLogin(login);
+    if (password != null) { checkLength(password); if (!l) throw httpError(400, 'A password needs a login name to go with it.'); }
+    const hash = password != null ? await hashPassword(password) : null;
+    const id = Number(st.insert.run(n, r, cleanNote(note), l, now(), by).lastInsertRowid);
+    if (hash) st.rehash.run(hash, id);
+    let made = null;
+    if (code) { made = newCode(); st.setCode.run(lookupOf(made), codeHash(made), id); }
+    return { user: view(st.byId.get(id)), code: made };
+  }
+
+  /** A new personal code; the old one stops working and every session of theirs ends. */
+  function resetCode(id) {
+    const u = must(id);
+    const code = newCode();
+    st.setCode.run(lookupOf(code), codeHash(code), u.id);
+    return { user: view(st.byId.get(u.id)), code };
+  }
+  /** No personal code any more (sessions end). */
+  function removeCode(id) { const u = must(id); st.dropCode.run(u.id); return view(st.byId.get(u.id)); }
+
+  /** A new password (null: none); every session of theirs ends. */
+  async function setPassword(id, password) {
+    const u = must(id);
+    if (password != null) { checkLength(password); if (!u.login) throw httpError(400, 'Give the user a login name first.'); }
+    st.setPassword.run(password == null ? null : await hashPassword(password), u.id);
+    return view(st.byId.get(u.id));
+  }
+
+  /** Change name, role, note or login name. Returns { before, after }. */
+  function update(id, patch = {}) {
+    const u = must(id);
+    const name = 'name' in patch ? cleanName(patch.name) : u.name;
+    const role = 'role' in patch ? cleanRole(patch.role) : u.role;
+    const note = 'note' in patch ? cleanNote(patch.note) : u.note;
+    const login = 'login' in patch ? cleanLogin(patch.login, u.id) : u.login;
+    if (!login && u.password_hash) throw httpError(400, 'Someone with a password needs a login name.');
+    st.update.run(name, role, note, login, u.id);
+    return { before: view(u), after: view(st.byId.get(u.id)) };
+  }
+
+  /** Turn a user off (their sessions end) or on again. */
+  function setDisabled(id, disabled) {
+    const u = must(id);
+    if (disabled) st.disable.run(now(), u.id); else st.enable.run(u.id);
+    return view(st.byId.get(u.id));
+  }
+  /** End every session of a user, without changing how they sign in. */
+  function signOutEverywhere(id) { const u = must(id); st.bump.run(u.id); return view(st.byId.get(u.id)); }
+
+  const get = (id) => view(st.byId.get(Number(id)));
+  const list = () => st.all.all().map(view);
+  /** How many active users have `role` or a higher one. */
+  const countAtLeast = (role) => st.activeWith.all().filter((r) => atLeast(r.role, role)).reduce((s, r) => s + r.n, 0);
+  /** A display name for a change-log actor "user:<id>"; anything else is returned as it is. */
+  const actorName = (actor) => {
+    const m = /^user:(\d+)$/.exec(actor || '');
+    return m ? st.byId.get(Number(m[1]))?.name || `user ${m[1]}` : actor || '';
+  };
+
+  const usable = (u) => u && !u.disabled_at && rank[u.role];
+  const seen = (u) => { st.seen.run(now(), u.id); return view(st.byId.get(u.id)); };
+
+  /** The user a personal code belongs to, or null. */
+  async function signInWithCode(code) {
+    const typed = normalizeCode(code);
+    if (!typed) return null;
+    const u = st.byLookup.get(lookupOf(typed));
+    return usable(u) && u.code_hash && codeMatches(typed, u.code_hash) ? seen(u) : null;
+  }
+
+  // checked against when the login name is unknown, so a wrong name takes as long as a wrong password
+  let dummy = null;
+  /** The user a login name and password belong to, or null. A hash made with weaker settings is made again. */
+  async function signInWithPassword(login, password) {
+    const u = st.byLogin.get(normalLogin(login));
+    if (!usable(u) || !u.password_hash) {
+      dummy ||= await hashPassword(crypto.randomBytes(12).toString('hex'));
+      await checkPassword(password, dummy);
+      return null;
+    }
+    if (!(await checkPassword(password, u.password_hash))) return null;
+    if (needsRehash(u.password_hash)) st.rehash.run(await hashPassword(password), u.id);
+    return seen(u);
+  }
+
+  /** The Set-Cookie value that signs the user in on this browser (days by role when `days` is an object). */
+  function cookieFor(req, user) {
+    const u = must(user.id);
+    return sessions.issue(req, { subject: `u${u.id}`, version: u.session_version, days: daysFor(u.role) });
+  }
+  const clearCookie = (req) => sessions.clear(req);
+
+  /** The signed-in user of a request, or null (no cookie, a bad or old one, a user turned off). */
+  function fromRequest(req) {
+    const s = sessions.read(req);
+    const m = s && /^u(\d+)$/.exec(s.subject);
+    if (!m) return null;
+    const u = st.byId.get(Number(m[1]));
+    if (!usable(u) || Number(u.session_version) !== s.version) return null;
+    // last seen, at most every ten minutes
+    if (!u.last_seen_at || Date.now() - Date.parse(u.last_seen_at) > 10 * 60e3) return seen(u);
+    return view(u);
+  }
+
+  return {
+    roles, atLeast, add, resetCode, removeCode, setPassword, update, setDisabled, signOutEverywhere, get, list,
+    countAtLeast, actorName, signInWithCode, signInWithPassword, cookieFor, clearCookie, fromRequest,
+  };
+}
