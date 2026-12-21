@@ -354,8 +354,10 @@ what any app would want; where an app's choice was a workaround for something el
      Its 30 logins a minute for everyone mainly bounds the scrypt work (32 MiB a check) when guesses come from many
      addresses; as a lock it would let anyone keep everyone out. keeperkit gets a few checks at a time with a short
      queue, beyond which a sign-in is told to try again soon, beside the per-address limiter it has.
-   - **The admin from `TK_ADMIN_PASSWORD_HASH`: into keeperkit.** Panelkeeper does the same, so `createUsers` gains
-     setting a user's password from a ready-made hash (from `keeperkit password`).
+   - **The admin from `TK_ADMIN_PASSWORD_HASH`: Tallykeeper changes to `ensureAdmin`**, keeperkit's way: no password
+     hash in a secret. An installation that has its admin keeps them; a new one shows a setup code in its log once, and
+     the admin chooses their password on the sign-in page. `TK_ADMIN_PASSWORD_HASH` goes away. (Panelkeeper keeps its
+     hash in the environment: it has no users table, and `checkPassword` reads the hash.)
    - **Tallykeeper changes:** `users` gets keeperkit's columns (`username` becomes `login`, everyone is `admin`, ids are
      kept for the passkeys), its sessions become `createStoredSessions` (`__Host-tk_session`, `SameSite=Strict`),
      its API tokens and share and live links become three kinds of `createTokens` (their hashes carry over),
