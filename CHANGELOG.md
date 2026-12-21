@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- `keeperkit/llm` knows Claude Mythos 5.2 (`claude-mythos-5-2`, short name `mythos`; verified organizations only):
+  its prices, and the server-side fallback when it declines.
+
 ## 0.5.1
 
 - `keeperkit/llm`, the `api` backend: a schema goes through the SDK's own `transformJSONSchema` before it is sent,
