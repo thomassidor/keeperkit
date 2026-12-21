@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import type { TrustProxy } from './http.js';
 
 export const SCRYPT: { N: number; r: number; p: number };
 export function hashPassword(password: string, params?: { N: number; r: number; p: number }): Promise<string>;
@@ -11,6 +12,8 @@ export function makeCode(options?: { groups?: number; size?: number }): string;
 export function normalizeCode(code: string): string;
 
 export function newSecret(): string;
+/** The secret in `file`, made the first time (mode 0600). */
+export function loadSecret(file: string): string;
 export interface Sessions {
   cookieName: string;
   /** A Set-Cookie value. */
@@ -18,7 +21,7 @@ export interface Sessions {
   read(req: IncomingMessage): { subject: string; version: number; expires: number } | null;
   clear(req: IncomingMessage): string;
 }
-export function createSessions(options: { secret: string; cookieName?: string; days?: number; sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: boolean }): Sessions;
+export function createSessions(options: { secret: string; cookieName?: string; days?: number; sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: TrustProxy }): Sessions;
 
 export interface Limiter { wait(key: string): number; fail(key: string): void; ok(key: string): void }
 export function createLimiter(options?: { max?: number; windowMs?: number; backoffMs?: number; maxDelayMs?: number; now?: () => number }): Limiter;
@@ -41,8 +44,17 @@ export interface User {
   /** Every column but the secret ones, the app's own columns too. */
   row: Record<string, unknown>;
 }
-/** Thrown for bad input, with an HTTP status (400, 404, 409). */
-export interface UserError extends Error { status: number }
+/** Thrown for bad input, with an HTTP status (400, 404, 409) and a code to word an app's own message by. */
+export interface UserError extends Error {
+  status: number;
+  code: 'no_user' | 'name_missing' | 'name_too_long' | 'bad_role' | 'bad_login' | 'login_taken' | 'login_missing' | 'password_too_short' | 'setup_expired';
+  /** password_too_short: the shortest allowed. */
+  min?: number;
+  /** name_too_long: the longest allowed. */
+  max?: number;
+  /** bad_role: the roles there are. */
+  roles?: string[];
+}
 export interface Users {
   roles: string[];
   atLeast(role: string, need: string): boolean;
@@ -66,11 +78,15 @@ export interface Users {
   /** A Set-Cookie value. */
   cookieFor(req: IncomingMessage, user: { id: number }): string;
   clearCookie(req: IncomingMessage): string;
+  /** A fresh Set-Cookie value when the request's session was issued more than afterDays (1) ago, else null. */
+  renewCookie(req: IncomingMessage, options?: { afterDays?: number }): string | null;
   fromRequest(req: IncomingMessage): User | null;
 }
 export function createUsers(db: SqliteDatabase, options: {
   secret: string; roles?: string[]; table?: string; cookieName?: string; days?: number | Record<string, number>;
-  sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: boolean; minPasswordLength?: number;
+  sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: TrustProxy; minPasswordLength?: number;
+  /** The app's own columns that must never be shown (left out of user.row), e.g. a calendar link's key. */
+  secretColumns?: string[];
   /** How long a setup code lasts (24). */
   setupHours?: number;
 }): Users;

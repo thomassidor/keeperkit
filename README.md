@@ -13,11 +13,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.1.0.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.3.0.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.1.0` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.3.0` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -86,21 +86,24 @@ const r = await runToolLoop({
 
 ```js
 import { DatabaseSync } from 'node:sqlite';
-import { createUsers, createLimiter } from 'keeperkit/auth';
-import { checkRequest, clientAddress } from 'keeperkit/http';
+import { createUsers, createLimiter, loadSecret } from 'keeperkit/auth';
+import { checkRequest, limitKey } from 'keeperkit/http';
 
+const trustProxy = process.env.APP_TRUST_PROXY || 'loopback';   // Caddy on the same box
 const users = createUsers(new DatabaseSync('app.db'), {
-  secret,                                   // newSecret() once, kept with the app's data
+  secret: process.env.APP_SECRET || loadSecret('data/session.secret'),   // made the first time
   roles: ['viewer', 'contributor', 'admin'], // rising order
   cookieName: 'app_session',
   days: { viewer: 90, admin: 30 },          // or one number
+  trustProxy,
+  secretColumns: ['calendar_key'],          // the app's own columns that are never shown
 });
 const { user, code } = await users.add({ name: 'Ada', role: 'admin' });                       // a personal code
 await users.add({ name: 'Bo', login: 'bo@example.com', password: 'a long password', role: 'viewer' });
 
 // sign-in route
 const limiter = createLimiter();
-const ip = clientAddress(req);
+const ip = limitKey(req, { trustProxy });     // the caller's address (an IPv6 one as its /64)
 if (limiter.wait(ip)) return send(429);
 const who = await users.signInWithPassword(login, password);   // or signInWithCode(code)
 if (!who) { limiter.fail(ip); return send(401); }
@@ -108,16 +111,28 @@ limiter.ok(ip);
 res.setHeader('Set-Cookie', users.cookieFor(req, who));
 
 // every request
-const refused = checkRequest(req);          // requests from another website
+const refused = checkRequest(req, { trustProxy });   // requests from another website
 const me = users.fromRequest(req);          // the user, or null; me.row has the app's own columns
+const renewed = me && users.renewCookie(req);       // a fresh cookie once a day, so a session in use doesn't end
+if (renewed) res.setHeader('Set-Cookie', renewed);
 ```
 
 - **Users** sign in with a personal code, a login name and password, or both.
   - A new code or password, or turning a user off, ends every session they had (the session version).
   - A new role counts on the next request.
   - Users are never deleted, so a change log can always name who made a change (`actor` is `user:<id>`, and `actorName()` gives the name).
-- **The table** (`users` by default) is created if missing, and missing columns are added to an existing one. An app's own columns are left alone and come back in `user.row`. It works with `node:sqlite` and with `better-sqlite3`.
+- **The table** (`users` by default) is created if missing, and missing columns are added to an existing one. An app's own columns are left alone and come back in `user.row`, except those in `secretColumns`. It works with `node:sqlite` and with `better-sqlite3`.
+- **Errors** for bad input carry an HTTP `status` and a `code` to word the app's own message by: `no_user`, `name_missing`, `name_too_long` (`max`), `bad_role` (`roles`), `bad_login`, `login_taken`, `login_missing`, `password_too_short` (`min`) or `setup_expired`. The `message` is English.
+- **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use doesn't end on a fixed date.
+- **The secret** signs the cookies and the code lookups. `loadSecret(file)` reads it, or makes it the first time (mode 0600). A broken file is an error, never replaced: a new secret signs everyone out and makes every personal code stop working.
 - **familykeeper's** users, codes and session cookies carry over unchanged with the same secret and cookie name. The tests show it.
+- **Behind a proxy**, `trustProxy` says which one to believe (X-Forwarded-For, -Proto and -Host):
+  - `false`: none. The default for `clientAddress` and `limitKey`.
+  - `true`, `1` or `'all'`: one proxy at any address. The default for `checkRequest` and the cookie's Secure flag, where a lie does no harm.
+  - `2`, `3` …: that many proxies in a row (a CDN, then Caddy).
+  - A list of addresses, CIDRs, `loopback` and `private`, as an array or a comma-separated string (`'loopback,10.0.0.0/8'`, from the environment): the headers count only from those.
+
+  The caller is the address the nearest untrusted hop wrote, never the first X-Forwarded-For entry, which the caller writes themselves. `requestRefusal()` gives `{ code, message }` where `checkRequest()` gives the message (`cross_site`, `bad_origin`, `unknown_host`, `no_origin`). `requireOrigin: true` also refuses a change without an Origin header.
 - **The pieces** work on their own too:
   - `hashPassword` and `checkPassword`: scrypt, written `scrypt:N:r:p:salt:key`. Older hashes in base64 or with `$` still read, and `needsRehash` flags weak ones.
   - `makeCode` and `normalizeCode` for personal codes.
@@ -148,9 +163,9 @@ What the app does with it:
 2. **Every request:** when `users.fromRequest(req)?.mustSetPassword`, allow only the "choose your password" page and
    its form (and signing out); send everything else there.
 3. **Choose your password:** a page with the login name, a new password typed twice, and the rule
-   (`minPasswordLength`, 10). On submit, `await users.setPassword(user.id, password)`, then sign them in again,
-   `res.setHeader('Set-Cookie', users.cookieFor(req, await users.signInWithPassword(user.login, password)))`. The
-   code stops working, and so does the setup session.
+   (`minPasswordLength`, 10). On submit, `const me = await users.setPassword(user.id, password)`, then sign them in
+   again with `res.setHeader('Set-Cookie', users.cookieFor(req, me))`. The code stops working, and so does the setup
+   session.
 
 With Fastify, pass `request.raw` where a Node request is wanted.
 
@@ -164,17 +179,34 @@ The tests need no network, account or key. `test/fake-cli.js` stands in for the 
 
 ## Moving the apps over
 
-1. **Feedbackkeeper:**
-   - `lib/agents.js` and `lib/spawn.js` become `createLlm` with the `claude-code`, `codex`, `gemini` or `command` backend. For its own-command users, `schemaEnv` and `modelEnv` keep `FEEDBACKKEEPER_SCHEMA` and `FEEDBACKKEEPER_MODEL`.
-   - `lib/auth.js` keeps its shared password with `hashPassword`, `checkPassword`, `createLimiter` and `checkRequest`, and its sessions become `createSessions`, so a restart no longer signs people out.
-   - Node 22.13+ (decided).
-2. **familykeeper:**
+Every app with a sign-in moves to keeperkit. Shelfkeeper started on it.
+
+1. **Feedbackkeeper** (on 0.1.0: agents, the password check, sessions, the limiter, `checkRequest`):
+   - Up to 0.3.0. `requestRefusal()` codes replace matching the English refusal, `limitKey(req, { trustProxy })` replaces the connection's address, and `loadSecret` replaces its own key file.
+   - It keeps its one shared password and its own renewal: it has no users table.
+2. **Familykeeper:**
    - The photo dating, geocoding and planner calls become `llm.ask()`, with zod schemas through `z.toJSONSchema()`.
    - `core/research/runner-api.mjs` becomes `runToolLoop()`, with its budgets in `shouldStop` and its transcript in `onTurn`.
    - `usage.mjs` keeps only the Claude Code transcript reader and takes its prices from `keeperkit/llm`.
-   - `server/auth.mjs` becomes `createUsers(db, { secret: <session_secret>, cookieName: 'ft_session', roles: ['viewer', 'contributor', 'admin'], days: { viewer: 90, contributor: 60, admin: 30 } })`. The person link, calendar key and digest stay its own columns.
-3. **New apps** start on it.
-4. **Tallykeeper and Panelkeeper** move over only if it's worth it. Their password hashes already read.
+   - `server/auth.mjs` becomes `createUsers(db, { secret: <session_secret>, cookieName: 'ft_session', roles: ['viewer', 'contributor', 'admin'], days: { viewer: 90, contributor: 60, admin: 30 }, secretColumns: ['calendar_key'], trustProxy: <TRUST_PROXY> })`. Its users, codes and sessions carry over.
+   - It keeps its own columns (the person link, calendar key and digest), its first admin with a code, `actorName` for `cli` and `server`, and its audit log.
+   - `backup --no-secrets` also empties `password_hash`, `setup_lookup` and `setup_hash`, which keeperkit adds.
+3. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its CommonJS. First keeperkit gains:
+   - **Stored sessions:** a row per session, so signing out ends that browser's only, with a CSRF token per session.
+   - **Passkeys:** WebAuthn on `node:crypto`, from Tallykeeper's `lib/webauthn.js` and `lib/passkeys.js`.
+   - **Tokens:** `createTokens(db, { prefix })`, made random, kept as SHA-256, shown once, named, scoped, revocable, with when last used. Tallykeeper's API tokens and share and live links are three of them.
+   - **A limiter across all addresses**, beside the one per address.
+
+   Then Tallykeeper's `users` gets keeperkit's columns (`username` becomes `login`, everyone is `admin`, ids are kept for the passkeys). `TK_TRUST_PROXY` becomes `trustProxy`, the login limit uses `limitKey`, and everyone signs in once more. Its CLAUDE.md rule, "maxmind is the only dependency", needs keeperkit added to it.
+4. **Panelkeeper.** First keeperkit gains:
+   - **argon2id hashes** in `checkPassword`, on Node 24's `crypto.argon2`. On Node 22 one is refused, not a crash. Its admin hash is in the environment, so it can't be made again as scrypt at a sign-in.
+   - **Stored sessions in memory**, with an id and a callback when one ends, so signing out closes that session's streams. A restart still signs the admin out (Decision 6).
+   - **One password check at a time**, with a short queue (8, and 2 per address), so parallel argon2 checks can't use up the memory (Decision 25).
+   - **Tokens**, as for Tallykeeper: its API tokens and enrollment tokens.
+
+   Then its sign-in is `checkPassword` against `PK_ADMIN_PASSWORD_HASH`, and `checkRequest(request.raw, { requireOrigin: true, trustProxy: PK_TRUST_PROXY })` (both in 0.3.0). Device secrets, the maintenance PIN and RTSP tickets stay its own.
+5. **New apps** start on it.
+6. **Widgetkeeper** stays as it is: it's a Homey app, with sessions in the URL and secrets in Homey's settings.
 
 ## License
 

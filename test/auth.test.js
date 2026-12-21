@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { hashPassword, checkPassword, needsRehash, parseHash, makeCode, normalizeCode, createSessions, newSecret, createLimiter, createUsers } from '../src/auth/index.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { hashPassword, checkPassword, needsRehash, parseHash, makeCode, normalizeCode, createSessions, newSecret, loadSecret, createLimiter, createUsers } from '../src/auth/index.js';
 
 const req = (cookie = '', extra = {}) => ({ headers: { cookie, ...extra }, socket: {} });
 const cookieOf = (setCookie) => setCookie.split(';')[0];
@@ -255,4 +258,68 @@ test('ensureAdmin gives an admin without a login name the one asked for, and ref
   await u2.add({ name: 'Member', login: 'taken@example.com', password: 'a long password!' });
   await assert.rejects(u2.ensureAdmin({ login: 'taken@example.com' }), (e) => e.status === 409);
   await assert.rejects(u2.ensureAdmin({}), (e) => e.status === 400);
+});
+
+test("an app's own secret columns stay out of user.row", async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL,
+    calendar_key TEXT, email TEXT)`);
+  const users = createUsers(db, { secret: newSecret(), roles, secretColumns: ['calendar_key'] });
+  const { user, code } = await users.add({ name: 'Ada', role: 'admin' });
+  db.prepare('UPDATE users SET calendar_key = ?, email = ? WHERE id = ?').run('k3y', 'ada@example.com', user.id);
+  const me = users.fromRequest(req(cookieOf(users.cookieFor(req(), await users.signInWithCode(code)))));
+  for (const u of [users.get(user.id), users.list()[0], me]) {
+    assert.equal('calendar_key' in u.row, false);
+    assert.equal(u.row.email, 'ada@example.com', 'other columns of the app still come back');
+    assert.equal(JSON.stringify(u).includes('k3y'), false);
+  }
+});
+
+test('errors carry a code and what the rule was, for an app that words its own messages', async () => {
+  const users = createUsers(new DatabaseSync(':memory:'), { secret: newSecret(), roles, minPasswordLength: 12 });
+  const is = (code, more = {}) => (e) => e.code === code && Object.entries(more).every(([k, v]) => JSON.stringify(e[k]) === JSON.stringify(v));
+  await assert.rejects(users.add({ name: ' ' }), is('name_missing', { status: 400 }));
+  await assert.rejects(users.add({ name: 'x'.repeat(81) }), is('name_too_long', { max: 80 }));
+  await assert.rejects(users.add({ name: 'X', role: 'boss' }), is('bad_role', { roles }));
+  await assert.rejects(users.add({ name: 'X', login: 'a b' }), is('bad_login'));
+  await assert.rejects(users.add({ name: 'X', password: 'long enough password' }), is('login_missing'));
+  await assert.rejects(users.add({ name: 'X', login: 'xx', password: 'short' }), is('password_too_short', { min: 12 }));
+  await users.add({ name: 'Bo', login: 'bo' });
+  await assert.rejects(users.add({ name: 'Bo 2', login: 'BO' }), is('login_taken', { status: 409 }));
+  assert.throws(() => users.get(1) && users.update(99, {}), is('no_user', { status: 404 }));
+});
+
+test('renewCookie: a session in use is renewed after a day, so it never ends on a fixed date', async () => {
+  const secret = newSecret();
+  const users = createUsers(new DatabaseSync(':memory:'), { secret, roles, cookieName: 'fam', days: { viewer: 90, admin: 30 } });
+  const { code } = await users.add({ name: 'Ada', role: 'admin' });
+  const fresh = cookieOf(users.cookieFor(req(), await users.signInWithCode(code)));
+  assert.equal(users.renewCookie(req(fresh)), null, 'issued just now');
+  // the same session, issued two days ago (28 of its 30 days left)
+  const [subject, , version] = fresh.split('=')[1].split('.');
+  const old = cookieOf(createSessions({ secret, cookieName: 'fam' }).issue(req(), { subject, version: Number(version), days: 28 }));
+  const renewed = users.renewCookie(req(old));
+  assert.match(renewed, /^fam=u\d+\.\d+\.\d+\.[\w-]+; .*Max-Age=2592000/);
+  assert.ok(users.fromRequest(req(cookieOf(renewed))));
+  assert.equal(users.renewCookie(req(old), { afterDays: 3 }), null);
+  assert.equal(users.renewCookie(req('')), null);
+  assert.equal(users.renewCookie(req('fam=nonsense')), null);
+  users.signOutEverywhere(Number(subject.slice(1)));
+  assert.equal(users.renewCookie(req(old)), null, 'a session that ended is not brought back');
+});
+
+test('loadSecret: made once, kept, and never replaced when the file is broken', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keeperkit-'));
+  try {
+    const file = path.join(dir, 'data', 'session.secret');
+    const s = loadSecret(file);
+    assert.match(s, /^[0-9a-f]{64}$/);
+    assert.equal(loadSecret(file), s);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    fs.writeFileSync(file, 'short\n');
+    assert.throws(() => loadSecret(file), /holds no secret/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'short\n', 'left as it was');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

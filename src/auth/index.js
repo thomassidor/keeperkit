@@ -2,6 +2,6 @@
 // tries, and users with roles in SQLite. See README.md.
 export { hashPassword, checkPassword, needsRehash, parseHash, SCRYPT } from './password.js';
 export { makeCode, normalizeCode, CODE_ALPHABET } from './codes.js';
-export { createSessions, newSecret } from './session.js';
+export { createSessions, newSecret, loadSecret } from './session.js';
 export { createLimiter } from './limiter.js';
 export { createUsers } from './users.js';
