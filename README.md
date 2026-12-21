@@ -238,10 +238,7 @@ Every app with a sign-in moves to keeperkit.
 
 1. **Shelfkeeper** started on it, and is on 0.3.1 (shelfkeeper#6).
 2. **Feedbackkeeper** is on 0.3.0 (feedbackkeeper#22): the password check, sessions, the limiter (`limitKey`) and `requestRefusal()`. It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
-3. **Familykeeper's** sign-in is on 0.3.1 (familykeeper#64, #67). Still to move:
-   - The photo dating, geocoding and planner calls become `llm.ask()`, with zod schemas through `z.toJSONSchema()`.
-   - `core/research/runner-api.mjs` becomes `runToolLoop()`, with its budgets in `shouldStop` and its transcript in `onTurn`.
-   - `usage.mjs` keeps only the Claude Code transcript reader and takes its prices from `keeperkit/llm`.
+3. **Familykeeper** is on 0.5.1: sign-in (familykeeper#64, #67) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`.
 4. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its CommonJS. First keeperkit gains:
    - **Stored sessions** (in 0.5.0): `createStoredSessions({ db, cookieName: '__Host-tk_session', sameSite: 'Strict', secure: true })`, with its CSRF token per session.
    - **Passkeys:** WebAuthn on `node:crypto`, from Tallykeeper's `lib/webauthn.js` and `lib/passkeys.js`.
