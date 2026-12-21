@@ -43,6 +43,15 @@ test('one key cannot take every turn, and a failing check hands its turn on', as
   assert.equal(await checks.run(() => 'again', 'guesser'), 'again');
 });
 
+test('checks without a key count only towards the totals', async () => {
+  const checks = createCheckQueue({ running: 1, waiting: 3, perKey: 1 });
+  const a = gated();
+  const runs = [checks.run(a.check), checks.run(() => 2), checks.run(() => 3, ''), checks.run(() => 4, undefined)];
+  await assert.rejects(checks.run(() => 5), { code: 'busy' });   // the queue is full, not a key
+  a.open(1);
+  assert.deepEqual(await Promise.all(runs), [1, 2, 3, 4]);
+});
+
 test('the settings are checked', () => {
   assert.throws(() => createCheckQueue({ running: 0 }));
   assert.throws(() => createCheckQueue({ perKey: 0 }));

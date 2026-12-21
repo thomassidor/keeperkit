@@ -59,7 +59,7 @@ export function createLimiter(options?: { max?: number; windowMs?: number; backo
 
 export interface CheckQueue {
   /** Runs check() when there is room and gives its result; throws `busy` (status 503) at once when there is none. */
-  run<T>(check: () => Promise<T> | T, key?: string): Promise<T>;
+  run<T>(check: () => Promise<T> | T, key?: string | null): Promise<T>;
   readonly size: { running: number; waiting: number };
 }
 /** A cap on password checks: `running` at a time, `waiting` behind them, at most `perKey` from one key. Defaults 2, 16, 2. */
@@ -115,7 +115,7 @@ export interface Users {
   countAtLeast(role: string): number;
   actorName(actor: string): string;
   signInWithCode(code: string): Promise<User | null>;
-  signInWithPassword(login: string, password: string, options?: { key?: string }): Promise<User | null>;
+  signInWithPassword(login: string, password: string, options?: { key?: string | null }): Promise<User | null>;
   /** A Set-Cookie value. */
   cookieFor(req: IncomingMessage, user: { id: number }): string;
   clearCookie(req: IncomingMessage): string;

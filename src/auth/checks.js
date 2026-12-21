@@ -15,27 +15,28 @@ export function createCheckQueue({ running = 2, waiting = 16, perKey = 2 } = {})
   const byKey = new Map();   // key -> checks running or waiting
 
   const done = (key) => {
-    const left = byKey.get(key) - 1;
-    if (left > 0) byKey.set(key, left); else byKey.delete(key);
+    if (key !== null) {
+      const left = byKey.get(key) - 1;
+      if (left > 0) byKey.set(key, left); else byKey.delete(key);
+    }
     const next = queue.shift();
     if (next) next();        // hands the turn on, so `active` stays the same
     else active--;
   };
 
   return {
-    /** Runs check() when there is room, and gives its result; throws `busy` (status 503) at once when there is none. */
-    async run(check, key = '') {
-      key = String(key);
-      const mine = byKey.get(key) || 0;
+    /**
+     * Runs check() when there is room, and gives its result; throws `busy` (status 503) at once when there is none.
+     * Without a key the check counts only towards `running` and `waiting`.
+     */
+    async run(check, key = null) {
+      key = key === null || key === undefined || key === '' ? null : String(key);
+      const mine = key === null ? 0 : byKey.get(key) || 0;
       if (mine >= perKey) throw busy();
-      if (active >= running) {
-        if (queue.length >= waiting) throw busy();
-        byKey.set(key, mine + 1);
-        await new Promise((resolve) => queue.push(resolve));
-      } else {
-        byKey.set(key, mine + 1);
-        active++;
-      }
+      if (active >= running && queue.length >= waiting) throw busy();
+      if (key !== null) byKey.set(key, mine + 1);
+      if (active >= running) await new Promise((resolve) => queue.push(resolve));
+      else active++;
       try { return await check(); } finally { done(key); }
     },
     /** How many checks are running and waiting now. */

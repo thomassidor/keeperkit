@@ -278,7 +278,7 @@ export function createUsers(db, {
    * waits its turn (`checks`); `key` (the caller's limitKey) keeps one caller from taking every turn. When there is
    * no room it throws `busy` (status 503).
    */
-  async function signInWithPassword(login, password, { key = '' } = {}) {
+  async function signInWithPassword(login, password, { key = null } = {}) {
     const u = st.byLogin.get(normalLogin(login));
     if (!usable(u) || !u.password_hash) {
       dummy ||= await hashPassword(crypto.randomBytes(12).toString('hex'));
