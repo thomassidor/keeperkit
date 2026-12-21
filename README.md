@@ -236,23 +236,48 @@ The tests need no network, account or key. `test/fake-cli.js` stands in for the 
 
 Every app with a sign-in moves to keeperkit.
 
+Tallykeeper and Panelkeeper were reviewed before anything is built for them (December 2026). keeperkit only takes on
+what any app would want; where an app's choice was a workaround for something else, the app changes instead.
+
 1. **Shelfkeeper** started on it, and is on 0.3.1 (shelfkeeper#6).
 2. **Feedbackkeeper** is on 0.3.0 (feedbackkeeper#22): the password check, sessions, the limiter (`limitKey`) and `requestRefusal()`. It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
-3. **Familykeeper** is on 0.5.1: sign-in (familykeeper#64, #67) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`.
-4. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its CommonJS. First keeperkit gains:
-   - **Stored sessions** (in 0.5.0): `createStoredSessions({ db, cookieName: '__Host-tk_session', sameSite: 'Strict', secure: true })`, with its CSRF token per session.
-   - **Passkeys:** WebAuthn on `node:crypto`, from Tallykeeper's `lib/webauthn.js` and `lib/passkeys.js`.
-   - **Tokens** (in 0.4.0): its API tokens and share and live links are three kinds of `createTokens`, and their hashes carry over.
-   - **A limiter across all addresses**, beside the one per address.
-
-   Then Tallykeeper's `users` gets keeperkit's columns (`username` becomes `login`, everyone is `admin`, ids are kept for the passkeys). `TK_TRUST_PROXY` becomes `trustProxy`, the login limit uses `limitKey`, and everyone signs in once more. Its CLAUDE.md rule, "maxmind is the only dependency", needs keeperkit added to it.
-5. **Panelkeeper.** First keeperkit gains:
-   - **argon2id hashes** in `checkPassword`, on Node 24's `crypto.argon2`. On Node 22 one is refused, not a crash. Its admin hash is in the environment, so it can't be made again as scrypt at a sign-in.
-   - **Stored sessions in memory** (in 0.5.0): `createStoredSessions({ onEnd })` without a db, so signing out closes that session's streams (by `session.id`), and a restart still signs the admin out (Decision 6).
-   - **One password check at a time**, with a short queue (8, and 2 per address), so parallel argon2 checks can't use up the memory (Decision 25).
-   - **Tokens** (in 0.4.0): its API tokens and enrollment tokens (`consume`) are kinds of `createTokens`.
-
-   Then its sign-in is `checkPassword` against `PK_ADMIN_PASSWORD_HASH`, and `checkRequest(request.raw, { requireOrigin: true, trustProxy: PK_TRUST_PROXY })` (both in 0.3.0). Device secrets, the maintenance PIN and RTSP tickets stay its own.
+3. **Familykeeper** is on 0.5.2: sign-in (familykeeper#64, #67) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`.
+4. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its
+   CommonJS.
+   - **Passkeys: into keeperkit, designed there.** A real gain for any app with users. Its `lib/webauthn.js` is a sound
+     base (the W3C checks without attestation, ES256, EdDSA and RS256, on `node:crypto`) and is lifted with its tests.
+     `lib/passkeys.js` is redone in keeperkit's style, next to `createUsers`: a random user handle instead of
+     `tk-user-<id>`, the app's name instead of `tallykeeper`, error codes, and a check that the user is still on, so
+     turning a user off or `signOutEverywhere` covers passkeys too.
+   - **The limit across all addresses: becomes a cap on password checks in keeperkit**, shared with Panelkeeper below.
+     Its 30 logins a minute for everyone mainly bounds the scrypt work (32 MiB a check) when guesses come from many
+     addresses; as a lock it would let anyone keep everyone out. keeperkit gets a few checks at a time with a short
+     queue, beyond which a sign-in is told to try again soon, beside the per-address limiter it has.
+   - **The admin from `TK_ADMIN_PASSWORD_HASH`: into keeperkit.** Panelkeeper does the same, so `createUsers` gains
+     setting a user's password from a ready-made hash (from `keeperkit password`).
+   - **Tallykeeper changes:** `users` gets keeperkit's columns (`username` becomes `login`, everyone is `admin`, ids are
+     kept for the passkeys), its sessions become `createStoredSessions` (`__Host-tk_session`, `SameSite=Strict`),
+     its API tokens and share and live links become three kinds of `createTokens` (their hashes carry over),
+     `TK_TRUST_PROXY` becomes `trustProxy`, and everyone signs in once more. keeperkit normalises passwords to NFC and
+     Tallykeeper did not, so a password with accents typed in decomposed form may need setting again. Its CLAUDE.md
+     rule, "maxmind is the only dependency", needs keeperkit added to it.
+5. **Panelkeeper.** One admin, from `PK_ADMIN_PASSWORD_HASH`, with sessions in memory (Decision 6).
+   - **argon2id: Panelkeeper changes, keeperkit stays on scrypt.** scrypt is as sound a choice; argon2 needs Node 24
+     where keeperkit supports 22; and a second scheme would be for one stored hash. The admin makes a new hash with
+     `keeperkit password` once and puts it in `PK_ADMIN_PASSWORD_HASH`.
+   - **Device secrets: Panelkeeper changes them to SHA-256.** They are 32 random bytes, and Decision 30 already says a
+     SHA-256 is as hard to guess, so argon2 there buys nothing and costs the hour-long cache of known secrets and the
+     queue of 4 checks. They stay Panelkeeper's, stored as `createTokens` stores its tokens. An argon2 hash still stored is checked
+     once more and replaced at the device's next connect; later releases drop the old path.
+   - **Logins take turns (Decision 25): the shared cap above.** With scrypt one check at a time is no longer needed;
+     the cap keeps its point, that many guesses at once can't use up the memory, and its short queue with 2 per
+     address, so one address can't fill it and keep the admin out.
+   - **Panelkeeper changes:** the login check becomes keeperkit's (`checkPassword`, the limiter, the cap), its sessions
+     `createStoredSessions({ onEnd })` without a db, so signing out closes that session's streams (by `session.id`)
+     and a restart still signs the admin out, and `PK_TRUST_PROXY` becomes `trustProxy` (Decision 34 matches it).
+     Its API tokens and enrollment tokens (`consume`) become kinds of `createTokens`, and cookie requests go through
+     `checkRequest(request.raw, { requireOrigin: true, trustProxy })`. Device secrets (now SHA-256), the maintenance PIN
+     and RTSP tickets stay its own.
 6. **New apps** start on it.
 7. **Widgetkeeper** stays as it is: it's a Homey app, with sessions in the URL and secrets in Homey's settings.
 
