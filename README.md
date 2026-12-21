@@ -10,11 +10,15 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 
 ## Installing
 
-From a tag on GitHub:
+From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "github:thomassidor/keeperkit#v0.1.0" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.1.0.tar.gz" }
 ```
+
+A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
+(`github:thomassidor/keeperkit#v0.1.0` works too, but the lockfile then records `git+ssh`, which fails without
+an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
 
