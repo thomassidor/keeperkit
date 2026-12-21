@@ -18,6 +18,7 @@
 import crypto from 'node:crypto';
 import { makeCode, normalizeCode } from './codes.js';
 import { checkPassword, hashPassword, needsRehash } from './password.js';
+import { createCheckQueue } from './checks.js';
 import { createSessions } from './session.js';
 
 // thrown for bad input: an HTTP status, a code an app can word its own message for, and an English message
@@ -37,6 +38,7 @@ const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLo
 export function createUsers(db, {
   secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',
   trustProxy = true, minPasswordLength = 10, setupHours = 24, secretColumns = [], sessions: given = null,
+  checks: givenChecks,
 } = {}) {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
   if (!roles.length) throw new Error('Give at least one role.');
@@ -44,6 +46,8 @@ export function createUsers(db, {
   const rank = Object.fromEntries(roles.map((r, i) => [r, i + 1]));
   // signed cookies (nothing kept), or sessions kept on the server (createStoredSessions), one per browser
   const sessions = given || createSessions({ secret, cookieName, days: 30, sameSite, trustProxy });
+  // password checks take turns (checks.js); false turns the cap off
+  const checks = givenChecks === false ? { run: (f) => f() } : givenChecks || createCheckQueue();
   const daysFor = (role) => (typeof days === 'object' ? days[role] ?? 30 : days);
 
   db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
@@ -269,15 +273,19 @@ export function createUsers(db, {
 
   // checked against when the login name is unknown, so a wrong name takes as long as a wrong password
   let dummy = null;
-  /** The user a login name and password belong to, or null. A hash made with weaker settings is made again. */
-  async function signInWithPassword(login, password) {
+  /**
+   * The user a login name and password belong to, or null. A hash made with weaker settings is made again. The check
+   * waits its turn (`checks`); `key` (the caller's limitKey) keeps one caller from taking every turn. When there is
+   * no room it throws `busy` (status 503).
+   */
+  async function signInWithPassword(login, password, { key = null } = {}) {
     const u = st.byLogin.get(normalLogin(login));
     if (!usable(u) || !u.password_hash) {
       dummy ||= await hashPassword(crypto.randomBytes(12).toString('hex'));
-      await checkPassword(password, dummy);
+      await checks.run(() => checkPassword(password, dummy), key);
       return null;
     }
-    if (!(await checkPassword(password, u.password_hash))) return null;
+    if (!(await checks.run(() => checkPassword(password, u.password_hash), key))) return null;
     if (needsRehash(u.password_hash)) st.rehash.run(await hashPassword(password), u.id);
     return seen(u);
   }
