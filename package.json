@@ -1,6 +1,6 @@
 {
   "name": "keeperkit",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Shared building blocks for small self-hosted Node apps: LLM calls (the Claude API, or the Claude Code, Codex and Gemini CLIs), a tool loop on the Claude API, and sign-in (passwords, personal codes, users with roles, signed session cookies). No runtime dependencies.",
   "type": "module",
   "license": "MIT",

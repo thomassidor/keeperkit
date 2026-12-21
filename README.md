@@ -142,6 +142,27 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - `createCheckQueue` for the cap on password checks.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
 
+### Passkeys
+
+`createUsers(db, { passkeys: { name: 'Tallykeeper' } })` lets users sign in with passkeys, beside their code or password. They're discoverable, so signing in needs no login name: the browser offers the passkeys it has for the site.
+
+```js
+const origin = 'https://stats.example';   // the site's own address, never a header taken as it is
+
+// adding one, signed in: POST /passkeys/options, then POST /passkeys with what the browser made
+res.json(users.registrationOptions(me.id, { origin }));            // → navigator.credentials.create({ publicKey })
+users.register(me.id, body, { origin, name: 'Laptop' });           // passkey_expired, passkey_failed, passkey_taken
+
+// signing in: POST /login/passkey/options (rate-limit it per address), then POST /login/passkey
+res.json(users.signInOptions({ origin }));                         // → navigator.credentials.get({ publicKey })
+const who = users.signIn(body, { origin });                        // the user, or null; then cookieFor(req, who)
+```
+
+- **The checks** are WebAuthn's without attestation: ES256, EdDSA and RS256 keys, the origin and site, user verification, the challenge (used once, 5 minutes, kept in memory) and a sign counter that may not go back. `node:crypto` only.
+- **A passkey signs in only a user who is still on.** Turning a user off, or `signOutEverywhere`, ends their sessions as before; removing a passkey (`removePasskey`) stops it signing in. Adding or removing one ends no session.
+- **Each user has one random user handle** for all their passkeys, never their id or name, which the authenticator keeps.
+- `listPasskeys(userId)` and `renamePasskey()` are for the account page. The table is `passkeys` (`passkeys: { table }`); Tallykeeper's carries over, with `user_handle` set to the handles its passkeys were made with.
+
 ### Sessions kept on the server
 
 Signed cookies keep nothing on the server: a restart signs no one out, but signing out on one browser can only end
@@ -246,7 +267,7 @@ what any app would want; where an app's choice was a workaround for something el
 3. **Familykeeper** is on 0.5.2: sign-in (familykeeper#64, #67) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`.
 4. **Tallykeeper.** Its hashes read already (scrypt, the same settings), and `require('keeperkit/auth')` works from its
    CommonJS.
-   - **Passkeys: into keeperkit, designed there.** A real gain for any app with users. Its `lib/webauthn.js` is a sound
+   - **Passkeys: into keeperkit, designed there** (in 0.7.0). A real gain for any app with users. Its `lib/webauthn.js` is a sound
      base (the W3C checks without attestation, ES256, EdDSA and RS256, on `node:crypto`) and is lifted with its tests.
      `lib/passkeys.js` is redone in keeperkit's style, next to `createUsers`: a random user handle instead of
      `tk-user-<id>`, the app's name instead of `tallykeeper`, error codes, and a check that the user is still on, so
