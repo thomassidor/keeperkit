@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { apiSchema } from '../src/llm/backends/api.js';
 import { createLlm, LlmError, checkAnswer, jsonIn, strictSchema, resolveModel, aliasOf, costOf, addUsage, hasFallback } from '../src/llm/index.js';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-cli.js');
@@ -172,7 +173,7 @@ test('the Claude API: structured output, adaptive thinking, effort, the fallback
   const { params } = client.seen[0];
   assert.equal(params.model, 'claude-opus-5-5');
   assert.deepEqual(params.thinking, { type: 'adaptive' });
-  assert.deepEqual(params.output_config, { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } });
+  assert.deepEqual(params.output_config, { effort: 'medium', format: { type: 'json_schema', schema: await apiSchema(SCHEMA) } });
   assert.deepEqual(params.betas, ['server-side-fallback-2026-07-01']);
   assert.equal(params.fallbacks, 'default');
   assert.equal(params.system, 'S');
@@ -223,4 +224,29 @@ test('answers: JSON found in text, and checked against the schema', () => {
   assert.deepEqual(checkAnswer(SCHEMA, { verdict: 'maybe', extra: 1 }), ['answer.verdict should be one of ok, no', 'answer has "extra", which isn\'t in the schema']);
   assert.deepEqual(checkAnswer({ type: 'array', items: { type: 'integer' } }, [1, 'x']), ['answer[1] should be integer, not string']);
   assert.deepEqual(strictSchema(SCHEMA).properties.verdict, SCHEMA.properties.verdict, 'required ones stay as they are');
+});
+
+const sdk = await import('@anthropic-ai/sdk/lib/transform-json-schema').then(() => true, () => false);
+test('the Claude API gets a schema from zod in the form it takes (with the SDK installed)', { skip: !sdk && 'no @anthropic-ai/sdk here' }, async () => {
+  // what z.toJSONSchema gives for an integer and a nullable object
+  const zodLike = { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', required: ['n', 'box'], properties: {
+    n: { type: 'integer', minimum: -9007199254740991, maximum: 9007199254740991 },
+    box: { anyOf: [{ type: 'object', required: ['x'], properties: { x: { type: 'number' } } }, { type: 'null' }] },
+  } };
+  const client = fakeClient(message('{"n":3,"box":null}'));
+  const r = await createLlm({ backend: 'api', client }).ask({ prompt: 'P', schema: zodLike });
+  assert.deepEqual(r.data, { n: 3, box: null });
+  const sent = client.seen[0].params.output_config.format.schema;
+  assert.equal(sent.$schema, undefined);
+  assert.equal(sent.additionalProperties, false);
+  assert.equal(sent.properties.n.minimum, undefined, 'a bound the API cannot hold goes into the description');
+  assert.match(sent.properties.n.description, /minimum/);
+  assert.equal(sent.properties.box.anyOf[0].additionalProperties, false);
+});
+
+test('answers: anyOf fits when one of its schemas does', () => {
+  const s = { anyOf: [{ type: 'object', required: ['x'], properties: { x: { type: 'number' } } }, { type: 'null' }] };
+  assert.deepEqual(checkAnswer(s, null), []);
+  assert.deepEqual(checkAnswer(s, { x: 1 }), []);
+  assert.deepEqual(checkAnswer(s, { x: 'a' }), ['answer.x should be number, not string']);
 });

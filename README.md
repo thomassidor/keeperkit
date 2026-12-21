@@ -13,11 +13,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.5.0.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.5.1.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.5.0` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.5.1` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -53,7 +53,7 @@ const { data, usage, costUsd } = await llm.ask({
 - **Answers:** every answer with a schema is checked against it. One that doesn't fit is asked for once more, with what was wrong (`retries`). `ask()` resolves `{ data, text, model, usage, costUsd, tries }`. Without a schema, `data` is null and `text` holds the answer.
 - **Errors** are `LlmError` with a `code`: `not_installed`, `not_signed_in`, `refused`, `cut_off`, `bad_answer`, `timeout` or `failed`.
 - **`llm.status()`** says who the backend is signed in as (`{ loggedIn, who }`), for a settings page, and `llm.signInHint()` says how to sign in.
-- **On the API**, a call is one streamed request with adaptive thinking, the effort given, and the answer held to the schema through `output_config.format`, not forced tool use, which current models refuse. The SDK retries 429s and 5xx itself (`maxRetries`, 2 by default). Pass a `client` for more retries.
+- **On the API**, a call is one streamed request with adaptive thinking, the effort given, and the answer held to the schema through `output_config.format`, not forced tool use, which current models refuse. The schema goes through the SDK's own `transformJSONSchema` first, so one from zod (`z.toJSONSchema`) works: what the API can't hold to, like a number's bounds, goes into the description. The SDK retries 429s and 5xx itself (`maxRetries`, 2 by default). Pass a `client` for more retries.
 
 ### The tool loop
 
