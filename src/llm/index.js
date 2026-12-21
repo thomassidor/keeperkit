@@ -82,7 +82,7 @@ export function createLlm(options = {}) {
       if (tries > retries) break;
       prompt = `${req.prompt}\n\nYour last answer didn't fit the schema: ${problems.join('; ')}. Answer again with the whole corrected JSON object.`;
     }
-    throw new LlmError('bad_answer', `${b.short}'s answer didn't fit the schema: ${problems.slice(0, 3).join('; ')}.`, { costUsd: cost });
+    throw new LlmError('bad_answer', `${b.short}'s answer didn't fit the schema: ${problems.slice(0, 3).join('; ')}.`, { costUsd: cost, problems });
   }
 
   /** Who the backend is signed in as: { loggedIn, who }, or null when it can't tell. */

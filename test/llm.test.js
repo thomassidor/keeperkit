@@ -132,7 +132,7 @@ test('Gemini gets the schema in the prompt; an answer that does not fit is asked
   } finally { f.restore(); }
   const g = withFake('gemini', { FAKE_BAD: '5' });
   try {
-    await assert.rejects(createLlm({ backend: 'gemini', command: g.cmd }).ask({ prompt: 'Judge', schema: SCHEMA }), (e) => e.code === 'bad_answer');
+    await assert.rejects(createLlm({ backend: 'gemini', command: g.cmd }).ask({ prompt: 'Judge', schema: SCHEMA }), (e) => e.code === 'bad_answer' && e.problems[0] === 'answer is missing "verdict"');
     assert.equal(g.calls().length, 2);
   } finally { g.restore(); }
   await assert.rejects(createLlm({ backend: 'gemini', command: FAKE }).ask({ prompt: 'x', images: [PIXEL] }), /can't be sent images/);
