@@ -1,0 +1,66 @@
+// The Claude API as a backend, through @anthropic-ai/sdk (an optional peer dependency: the app installs it).
+// One streamed request per call, with adaptive thinking, the effort asked for, the answer held to the schema
+// (structured output) and, on models that have it, the server-side fallback when a model declines.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { costOf } from '../cost.js';
+import { LlmError } from '../errors.js';
+import { DEFAULT_MODEL, hasFallback, resolveModel } from '../models.js';
+
+export const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+
+/** A client from the SDK, with the credentials it finds itself (ANTHROPIC_API_KEY, `ant auth login`, …). */
+export async function defaultClient() {
+  let Anthropic;
+  try { ({ default: Anthropic } = await import('@anthropic-ai/sdk')); } catch (e) {
+    if (e.code === 'ERR_MODULE_NOT_FOUND') throw new LlmError('not_installed', 'The Claude API backend needs the Anthropic SDK: npm install @anthropic-ai/sdk');
+    throw e;
+  }
+  try { return new Anthropic(); } catch (e) { throw new LlmError('not_signed_in', `No Claude API credentials: ${e.message}`); }
+}
+
+/** An SDK error as an LlmError. */
+export function apiError(e) {
+  if (e instanceof LlmError) return e;
+  if (e?.status === 401 || e?.status === 403 || /authentication method|api key/i.test(e?.message || '')) return new LlmError('not_signed_in', `Claude API: ${e.message}`, { status: e.status });
+  if (e?.name === 'AbortError' || /aborted/i.test(e?.message || '')) return new LlmError('failed', 'Stopped.');
+  return new LlmError('failed', `Claude API: ${e?.message || e}`, { status: e?.status });
+}
+
+/** One call. Resolves { data, text, cost, usage, model }. */
+export async function runApi(s, req) {
+  const client = s.client || (s.client = await defaultClient());
+  const model = resolveModel(req.model || s.model || DEFAULT_MODEL);
+  const effort = req.effort || s.effort;
+  const content = [...(req.images || []).map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.data } })),
+    { type: 'text', text: req.prompt }];
+  const fallback = s.fallback !== false && hasFallback(model);
+  const params = {
+    model, max_tokens: req.maxTokens || s.maxTokens || 32000,
+    ...(req.system ? { system: req.system } : {}),
+    messages: [{ role: 'user', content }],
+    thinking: { type: 'adaptive' },
+    output_config: { ...(effort ? { effort } : {}), ...(req.schema ? { format: { type: 'json_schema', schema: req.schema } } : {}) },
+    ...(fallback ? { betas: [FALLBACK_BETA], fallbacks: 'default' } : {}),
+  };
+  let response;
+  try { response = await client.beta.messages.stream(params, { signal: req.signal }).finalMessage(); } catch (e) { throw apiError(e); }
+  const used = response.model || model;
+  const extra = { usage: response.usage, model: used, cost: costOf(response.usage || {}, used) };
+  if (response.stop_reason === 'refusal') throw new LlmError('refused', `The model declined${response.stop_details?.explanation ? `: ${response.stop_details.explanation}` : '.'}`, extra);
+  if (response.stop_reason === 'max_tokens') throw new LlmError('cut_off', 'The answer was cut off (max_tokens).', extra);
+  const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  let data = null;
+  if (req.schema) {
+    try { data = JSON.parse(text); } catch { throw new LlmError('bad_answer', 'The answer was not JSON.', extra); }
+  }
+  return { data, text, ...extra };
+}
+
+/** Whether the SDK will find credentials: a key or token in the environment, or a profile from `ant auth login`. */
+export function apiStatus() {
+  const has = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE
+    || fs.existsSync(path.join(os.homedir(), '.config', 'anthropic')));
+  return Promise.resolve({ loggedIn: has, who: has ? '' : null });
+}
