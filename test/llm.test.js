@@ -17,8 +17,12 @@ function withFake(kind, extra = {}) {
   const log = path.join(dir, 'calls.jsonl');
   const saved = { ...process.env };
   Object.assign(process.env, { FAKE_CLI: kind, FAKE_CLI_LOG: log, ...extra });
+  // a launcher, as an installed CLI is: a shell script, or a .cmd shim on Windows (which also tests its quoting)
+  const cmd = path.join(dir, process.platform === 'win32' ? 'fake.cmd' : 'fake');
+  if (process.platform === 'win32') fs.writeFileSync(cmd, `@"${process.execPath}" "${FAKE}" %*\r\n`);
+  else fs.writeFileSync(cmd, `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`, { mode: 0o755 });
   return {
-    dir,
+    dir, cmd,
     calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []),
     restore: () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); },
   };
@@ -28,7 +32,7 @@ const PIXEL = { mediaType: 'image/png', data: Buffer.from('fake png bytes').toSt
 test('Claude Code answers held to the schema, without tools or a saved session, with the system prompt and cost', async () => {
   const f = withFake('claude');
   try {
-    const llm = createLlm({ backend: 'claude-code', command: FAKE, model: 'sonnet', effort: 'high' });
+    const llm = createLlm({ backend: 'claude-code', command: f.cmd, model: 'sonnet', effort: 'high' });
     const r = await llm.ask({ system: 'You judge.', prompt: 'Is it ok?', schema: SCHEMA });
     assert.deepEqual(r.data, { verdict: 'ok' });
     assert.equal(r.costUsd, 0.0123);
@@ -46,7 +50,7 @@ test('Claude Code answers held to the schema, without tools or a saved session, 
 test('Claude Code with a config folder uses that login, and keys in the environment are left out', async () => {
   const f = withFake('claude', { ANTHROPIC_API_KEY: 'sk-should-not-pass' });
   try {
-    await createLlm({ backend: 'claude-code', command: FAKE, configDir: path.join(f.dir, 'acct') }).ask({ prompt: 'x', schema: SCHEMA });
+    await createLlm({ backend: 'claude-code', command: f.cmd, configDir: path.join(f.dir, 'acct') }).ask({ prompt: 'x', schema: SCHEMA });
     const [c] = f.calls();
     assert.equal(c.env.CLAUDE_CONFIG_DIR, path.join(f.dir, 'acct'));
     assert.equal(c.env.ANTHROPIC_API_KEY, undefined);
@@ -56,7 +60,7 @@ test('Claude Code with a config folder uses that login, and keys in the environm
 test('Claude Code gets images as content blocks of one stream-json message', async () => {
   const f = withFake('claude');
   try {
-    const r = await createLlm({ backend: 'claude-code', command: FAKE }).ask({ prompt: 'What is in it?', schema: SCHEMA, images: [PIXEL] });
+    const r = await createLlm({ backend: 'claude-code', command: f.cmd }).ask({ prompt: 'What is in it?', schema: SCHEMA, images: [PIXEL] });
     assert.deepEqual(r.data, { verdict: 'ok' });
     const [c] = f.calls();
     assert.equal(c.args[c.args.indexOf('--input-format') + 1], 'stream-json');
@@ -71,7 +75,7 @@ test('Claude Code gets images as content blocks of one stream-json message', asy
 test('without a schema the answer is text', async () => {
   const f = withFake('claude');
   try {
-    const r = await createLlm({ backend: 'claude-code', command: FAKE }).ask({ prompt: 'Say something' });
+    const r = await createLlm({ backend: 'claude-code', command: f.cmd }).ask({ prompt: 'Say something' });
     assert.equal(r.data, null);
     assert.equal(r.text, 'plain text answer');
     assert.ok(!f.calls()[0].args.includes('--json-schema'));
@@ -81,28 +85,28 @@ test('without a schema the answer is text', async () => {
 test('a signed-out CLI is not_signed_in, a missing one not_installed, a slow one a timeout', async () => {
   let f = withFake('claude', { FAKE_SIGNED_OUT: '1' });
   try {
-    await assert.rejects(createLlm({ backend: 'claude-code', command: FAKE }).ask({ prompt: 'x', schema: SCHEMA }), (e) => e instanceof LlmError && e.code === 'not_signed_in');
-    assert.deepEqual(await createLlm({ backend: 'claude-code', command: FAKE }).status(), { loggedIn: false, who: '' });
+    await assert.rejects(createLlm({ backend: 'claude-code', command: f.cmd }).ask({ prompt: 'x', schema: SCHEMA }), (e) => e instanceof LlmError && e.code === 'not_signed_in');
+    assert.deepEqual(await createLlm({ backend: 'claude-code', command: f.cmd }).status(), { loggedIn: false, who: '' });
   } finally { f.restore(); }
   await assert.rejects(createLlm({ backend: 'claude-code', command: '/nonexistent/claude' }).ask({ prompt: 'x' }), (e) => e.code === 'not_installed' && /Install Claude Code/.test(e.message));
   f = withFake('claude', { FAKE_SLEEP: '3000' });
   try {
-    await assert.rejects(createLlm({ backend: 'claude-code', command: FAKE, timeoutSeconds: 0.5 }).ask({ prompt: 'x' }), (e) => e.code === 'timeout');
+    await assert.rejects(createLlm({ backend: 'claude-code', command: f.cmd, timeoutSeconds: 0.5 }).ask({ prompt: 'x' }), (e) => e.code === 'timeout');
   } finally { f.restore(); }
 });
 
 test('status says who Claude Code and Codex are signed in as', async () => {
   let f = withFake('claude');
-  try { assert.deepEqual(await createLlm({ backend: 'claude-code', command: FAKE }).status(), { loggedIn: true, who: 'someone@example.com (Example)' }); } finally { f.restore(); }
+  try { assert.deepEqual(await createLlm({ backend: 'claude-code', command: f.cmd }).status(), { loggedIn: true, who: 'someone@example.com (Example)' }); } finally { f.restore(); }
   f = withFake('codex');
-  try { assert.deepEqual(await createLlm({ backend: 'codex', command: FAKE }).status(), { loggedIn: true, who: 'ChatGPT' }); } finally { f.restore(); }
+  try { assert.deepEqual(await createLlm({ backend: 'codex', command: f.cmd }).status(), { loggedIn: true, who: 'ChatGPT' }); } finally { f.restore(); }
   assert.equal(await createLlm({ backend: 'gemini', command: FAKE }).status(), null);
 });
 
 test('Codex runs read-only, held to a strict schema, with images as files and its own home folder', async () => {
   const f = withFake('codex');
   try {
-    const r = await createLlm({ backend: 'codex', command: FAKE, model: 'gpt-test', configDir: path.join(f.dir, 'codex-home') })
+    const r = await createLlm({ backend: 'codex', command: f.cmd, model: 'gpt-test', configDir: path.join(f.dir, 'codex-home') })
       .ask({ system: 'Rules.', prompt: 'Judge', schema: SCHEMA, images: [PIXEL] });
     assert.deepEqual(r.data, { verdict: 'ok' }, 'the nulls of the strict schema are taken out');
     const [c] = f.calls();
@@ -119,7 +123,7 @@ test('Codex runs read-only, held to a strict schema, with images as files and it
 test('Gemini gets the schema in the prompt; an answer that does not fit is asked for once more', async () => {
   const f = withFake('gemini', { FAKE_BAD: '1' });
   try {
-    const r = await createLlm({ backend: 'gemini', command: FAKE }).ask({ prompt: 'Judge', schema: SCHEMA });
+    const r = await createLlm({ backend: 'gemini', command: f.cmd }).ask({ prompt: 'Judge', schema: SCHEMA });
     assert.deepEqual(r.data, { verdict: 'ok' });
     assert.equal(r.tries, 2);
     const [first, second] = f.calls();
@@ -128,7 +132,7 @@ test('Gemini gets the schema in the prompt; an answer that does not fit is asked
   } finally { f.restore(); }
   const g = withFake('gemini', { FAKE_BAD: '5' });
   try {
-    await assert.rejects(createLlm({ backend: 'gemini', command: FAKE }).ask({ prompt: 'Judge', schema: SCHEMA }), (e) => e.code === 'bad_answer');
+    await assert.rejects(createLlm({ backend: 'gemini', command: g.cmd }).ask({ prompt: 'Judge', schema: SCHEMA }), (e) => e.code === 'bad_answer');
     assert.equal(g.calls().length, 2);
   } finally { g.restore(); }
   await assert.rejects(createLlm({ backend: 'gemini', command: FAKE }).ask({ prompt: 'x', images: [PIXEL] }), /can't be sent images/);
