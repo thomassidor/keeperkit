@@ -9,12 +9,39 @@
 //   sessions.read(req)   // { subject, version, expires } or null
 //   res.setHeader('Set-Cookie', sessions.clear(req))
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { cookie, isSecure, parseCookies } from '../http.js';
 
 const SUBJECT = /^[\w-]{1,100}$/;
 
 /** A random secret for signing, as hex. Keep it with the app's data, out of git. */
 export const newSecret = () => crypto.randomBytes(32).toString('hex');
+
+/**
+ * The secret kept in `file`, made (newSecret(), the file only the app's user may read) the first time. Keep the file
+ * with the app's data, out of git and out of backups that are shared. A file that holds less than 16 characters
+ * is an error, not replaced: a new secret would sign everyone out and make every personal code stop working.
+ *
+ *   const secret = process.env.APP_SECRET || loadSecret(path.join(dataDir, 'session.secret'))
+ */
+export function loadSecret(file) {
+  const read = () => {
+    const s = fs.readFileSync(file, 'utf8').trim();
+    if (s.length < 16) throw new Error(`${file} holds no secret (at least 16 characters). Fix or remove it.`);
+    return s;
+  };
+  try { return read(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const secret = newSecret();
+  try {
+    fs.writeFileSync(file, `${secret}\n`, { mode: 0o600, flag: 'wx' });
+    return secret;
+  } catch (e) {
+    if (e.code === 'EEXIST') return read();   // another process made it first
+    throw e;
+  }
+}
 
 export function createSessions({ secret, cookieName = 'session', days = 30, sameSite = 'Lax', trustProxy = true } = {}) {
   if (!secret || String(secret).length < 16) throw new Error('createSessions needs a secret of at least 16 characters (newSecret() makes one).');

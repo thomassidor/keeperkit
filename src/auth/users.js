@@ -11,7 +11,8 @@
 //   users.fromRequest(req)                                                // the user, or null
 //
 // The table (default "users") is created if missing. An app may keep columns of its own on it: they are
-// left alone, and come back in user.row. A table an app made before is fine too: missing columns are added.
+// left alone, and come back in user.row, except those in secretColumns. A table an app made before is fine too:
+// missing columns are added.
 // Codes and cookies are made the way familykeeper made them (HMAC lookup "user-code:<code>", cookie
 // "u<id>.<expiry>.<version>.<signature>"), so its users and sessions carry over with the same secret.
 import crypto from 'node:crypto';
@@ -19,7 +20,8 @@ import { makeCode, normalizeCode } from './codes.js';
 import { checkPassword, hashPassword, needsRehash } from './password.js';
 import { createSessions } from './session.js';
 
-const httpError = (status, message) => Object.assign(new Error(message), { status });
+// thrown for bad input: an HTTP status, a code an app can word its own message for, and an English message
+const httpError = (status, code, message, extra = {}) => Object.assign(new Error(message), { status, code, ...extra });
 const now = () => new Date().toISOString();
 const SECRET_COLUMNS = new Set(['code_lookup', 'code_hash', 'password_hash', 'setup_lookup', 'setup_hash']);
 
@@ -34,10 +36,11 @@ const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLo
 
 export function createUsers(db, {
   secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',
-  trustProxy = true, minPasswordLength = 10, setupHours = 24,
+  trustProxy = true, minPasswordLength = 10, setupHours = 24, secretColumns = [],
 } = {}) {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
   if (!roles.length) throw new Error('Give at least one role.');
+  const hidden = new Set([...SECRET_COLUMNS, ...secretColumns]);
   const rank = Object.fromEntries(roles.map((r, i) => [r, i + 1]));
   const sessions = createSessions({ secret, cookieName, days: 30, sameSite, trustProxy });
   const daysFor = (role) => (typeof days === 'object' ? days[role] ?? 30 : days);
@@ -90,7 +93,7 @@ export function createUsers(db, {
   /** What may be shown of a user: never the secret columns. row has every other column, the app's own too. */
   function view(u, { mustSetPassword = false } = {}) {
     if (!u) return null;
-    const row = Object.fromEntries(Object.entries(u).filter(([k]) => !SECRET_COLUMNS.has(k)));
+    const row = Object.fromEntries(Object.entries(u).filter(([k]) => !hidden.has(k)));
     return {
       id: u.id, name: u.name, role: u.role, note: u.note ?? null, login: u.login ?? null,
       createdAt: u.created_at, createdBy: u.created_by ?? null, disabledAt: u.disabled_at ?? null, lastSeenAt: u.last_seen_at ?? null,
@@ -98,26 +101,26 @@ export function createUsers(db, {
       hasSetupCode: setupPending(u), setupExpiresAt: setupPending(u) ? u.setup_expires_at : null, mustSetPassword, actor: `user:${u.id}`, row,
     };
   }
-  const must = (id) => { const u = st.byId.get(Number(id)); if (!u) throw httpError(404, 'No such user.'); return u; };
+  const must = (id) => { const u = st.byId.get(Number(id)); if (!u) throw httpError(404, 'no_user', 'No such user.'); return u; };
 
   const cleanName = (name) => {
     const n = String(name ?? '').replace(/\s+/g, ' ').trim();
-    if (!n) throw httpError(400, 'Give the person a name.');
-    if (n.length > 80) throw httpError(400, 'A name can be at most 80 characters.');
+    if (!n) throw httpError(400, 'name_missing', 'Give the person a name.');
+    if (n.length > 80) throw httpError(400, 'name_too_long', 'A name can be at most 80 characters.', { max: 80 });
     return n;
   };
-  const cleanRole = (role) => { if (!rank[role]) throw httpError(400, `The role must be ${roles.join(', ')}.`); return role; };
+  const cleanRole = (role) => { if (!rank[role]) throw httpError(400, 'bad_role', `The role must be ${roles.join(', ')}.`, { roles }); return role; };
   const cleanNote = (note) => (note ? String(note).slice(0, 300) : null);
   const cleanLogin = (login, id = null) => {
     if (login == null || login === '') return null;
     const l = normalLogin(login);
-    if (!/^[\p{L}\p{N}._@+-]{2,100}$/u.test(l)) throw httpError(400, 'A login name is 2 to 100 letters, digits or . _ @ + -, no spaces.');
+    if (!/^[\p{L}\p{N}._@+-]{2,100}$/u.test(l)) throw httpError(400, 'bad_login', 'A login name is 2 to 100 letters, digits or . _ @ + -, no spaces.');
     const other = st.byLogin.get(l);
-    if (other && other.id !== id) throw httpError(409, 'Someone else has that login name.');
+    if (other && other.id !== id) throw httpError(409, 'login_taken', 'Someone else has that login name.');
     return l;
   };
   const checkLength = (password) => {
-    if (String(password ?? '').length < minPasswordLength) throw httpError(400, `A password needs at least ${minPasswordLength} characters.`);
+    if (String(password ?? '').length < minPasswordLength) throw httpError(400, 'password_too_short', `A password needs at least ${minPasswordLength} characters.`, { min: minPasswordLength });
   };
   function newCode() {
     for (;;) { const code = makeCode(); if (!st.byLookup.get(lookupOf(code))) return code; }
@@ -132,8 +135,8 @@ export function createUsers(db, {
    */
   async function add({ name, role = roles[0], note = null, login = null, password = null, setup = false, code = password == null && !setup }, by = null) {
     const n = cleanName(name), r = cleanRole(role), l = cleanLogin(login);
-    if (password != null) { checkLength(password); if (!l) throw httpError(400, 'A password needs a login name to go with it.'); }
-    if (setup && !l) throw httpError(400, 'Someone who chooses a password needs a login name.');
+    if (password != null) { checkLength(password); if (!l) throw httpError(400, 'login_missing', 'A password needs a login name to go with it.'); }
+    if (setup && !l) throw httpError(400, 'login_missing', 'Someone who chooses a password needs a login name.');
     const hash = password != null ? await hashPassword(password) : null;
     const id = Number(st.insert.run(n, r, cleanNote(note), l, now(), by).lastInsertRowid);
     if (hash) st.rehash.run(hash, id);
@@ -150,7 +153,7 @@ export function createUsers(db, {
    */
   function issueSetupCode(id, { hours = setupHours } = {}) {
     const u = must(id);
-    if (!u.login) throw httpError(400, 'Give the user a login name first: the password they choose goes with it.');
+    if (!u.login) throw httpError(400, 'login_missing', 'Give the user a login name first: the password they choose goes with it.');
     let setupCode;
     do { setupCode = makeCode(); } while (st.bySetup.get(setupLookupOf(setupCode)));
     const expiresAt = new Date(Date.now() + hours * 36e5).toISOString();
@@ -168,13 +171,13 @@ export function createUsers(db, {
     cleanRole(role);
     const admins = st.active.all().filter((u) => atLeast(u.role, role));
     if (admins.some((u) => u.password_hash)) return null;
-    if (!normalLogin(login)) throw httpError(400, 'ensureAdmin needs the login name the admin will use.');
+    if (!normalLogin(login)) throw httpError(400, 'login_missing', 'ensureAdmin needs the login name the admin will use.');
     // the login name may already be one of these admins'
     const holder = st.byLogin.get(normalLogin(login));
     const l = cleanLogin(login, holder && admins.some((a) => a.id === holder.id) ? holder.id : null);
     let u = admins.find((a) => a.login === l) || admins.find((a) => !a.login) || admins[0];
     if (!u) {
-      if (st.byLogin.get(l)) throw httpError(409, `"${l}" is someone else's login name: give the admin another one.`);
+      if (st.byLogin.get(l)) throw httpError(409, 'login_taken', `"${l}" is someone else's login name: give the admin another one.`);
       u = st.byId.get((await add({ name, role, login: l, code: false })).user.id);
     } else if (!u.login) {
       update(u.id, { login: l });
@@ -194,11 +197,11 @@ export function createUsers(db, {
 
   /**
    * A new password (null: none); every session of theirs ends, and a setup code stops working. After a user sets
-   * their own, sign them in again: res.setHeader('Set-Cookie', users.cookieFor(req, user)).
+   * their own, sign them in again with the user this returns: res.setHeader('Set-Cookie', users.cookieFor(req, user)).
    */
   async function setPassword(id, password) {
     const u = must(id);
-    if (password != null) { checkLength(password); if (!u.login) throw httpError(400, 'Give the user a login name first.'); }
+    if (password != null) { checkLength(password); if (!u.login) throw httpError(400, 'login_missing', 'Give the user a login name first.'); }
     st.setPassword.run(password == null ? null : await hashPassword(password), u.id);
     return view(st.byId.get(u.id));
   }
@@ -210,7 +213,7 @@ export function createUsers(db, {
     const role = 'role' in patch ? cleanRole(patch.role) : u.role;
     const note = 'note' in patch ? cleanNote(patch.note) : u.note;
     const login = 'login' in patch ? cleanLogin(patch.login, u.id) : u.login;
-    if (!login && u.password_hash) throw httpError(400, 'Someone with a password needs a login name.');
+    if (!login && u.password_hash) throw httpError(400, 'login_missing', 'Someone with a password needs a login name.');
     st.update.run(name, role, note, login, u.id);
     return { before: view(u), after: view(st.byId.get(u.id)) };
   }
@@ -280,12 +283,27 @@ export function createUsers(db, {
   function cookieFor(req, user) {
     const u = must(user.id);
     if (user.mustSetPassword) {
-      if (!setupPending(u)) throw httpError(400, 'That setup code has expired.');
+      if (!setupPending(u)) throw httpError(400, 'setup_expired', 'That setup code has expired.');
       return sessions.issue(req, { subject: `s${u.id}`, version: u.session_version, days: (Date.parse(u.setup_expires_at) - Date.now()) / 864e5 });
     }
     return sessions.issue(req, { subject: `u${u.id}`, version: u.session_version, days: daysFor(u.role) });
   }
   const clearCookie = (req) => sessions.clear(req);
+
+  /**
+   * A fresh cookie for a session that is in use, so it doesn't end on a fixed date: the Set-Cookie value when the
+   * request's session is good and was issued more than `afterDays` (1) ago, else null. Call it where the app answers
+   * a signed-in request (a page, or /api/me) and add the header. A setup session isn't renewed.
+   */
+  function renewCookie(req, { afterDays = 1 } = {}) {
+    const s = sessions.read(req);
+    const m = s && /^u(\d+)$/.exec(s.subject);
+    if (!m) return null;
+    const u = st.byId.get(Number(m[1]));
+    if (!usable(u) || Number(u.session_version) !== s.version) return null;
+    const left = s.expires - Date.now(), full = daysFor(u.role) * 864e5;
+    return full - left > afterDays * 864e5 ? cookieFor(req, u) : null;
+  }
 
   /**
    * The signed-in user of a request, or null (no cookie, a bad or old one, a user turned off). A session from a
@@ -305,7 +323,7 @@ export function createUsers(db, {
 
   return {
     roles, atLeast, add, resetCode, removeCode, setPassword, update, setDisabled, signOutEverywhere, get, list,
-    countAtLeast, actorName, signInWithCode, signInWithPassword, cookieFor, clearCookie, fromRequest,
+    countAtLeast, actorName, signInWithCode, signInWithPassword, cookieFor, clearCookie, renewCookie, fromRequest,
     issueSetupCode, ensureAdmin, signInWithSetupCode,
   };
 }

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- `keeperkit/http`, behind proxies: `trustProxy` takes a number of proxies, or a list of addresses, CIDRs, `loopback`
+  and `private` (an array, or a comma-separated string from the environment). `clientAddress` gives the address the
+  nearest untrusted hop wrote. **Changed:** with `trustProxy: true` that's the last X-Forwarded-For entry, not the
+  first, which a caller could write themselves to get past the limiter. With a list, X-Forwarded-Proto and -Host
+  count only from those proxies.
+- `limitKey(req)`: the caller's address for a limiter, an IPv6 one as its /64.
+- `requestRefusal(req)`: `{ code, message }` (`cross_site`, `bad_origin`, `unknown_host`, `no_origin`), where
+  `checkRequest` gives only the message. `requireOrigin: true` refuses a change without an Origin header.
+- `createUsers`: `secretColumns`, the app's own columns left out of `user.row` (familykeeper's calendar key);
+  `renewCookie(req)`, a fresh cookie once a session is a day old; errors carry a `code` (and `min`, `max`, `roles`).
+- `loadSecret(file)`: the session secret from a file, made the first time (mode 0600).
+
 ## 0.2.0
 
 - `createUsers`: setup codes, so no app needs a password hash in a secret. `ensureAdmin({ login, name })` at
