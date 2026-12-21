@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- `keeperkit/llm`, the `api` backend: a schema goes through the SDK's own `transformJSONSchema` before it is sent,
+  as the SDK's zod helper does. A schema from `z.toJSONSchema` works now: its integer bounds and other keywords the
+  API refuses go into the description, and every object is closed.
+- `checkAnswer` reads `anyOf` (zod's nullable objects): a value fits when one of the schemas fits.
+
 ## 0.5.0
 
 - `createStoredSessions({ db })`: sessions kept on the server, one per browser, in SQLite or (no db) in memory. The

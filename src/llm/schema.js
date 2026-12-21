@@ -16,6 +16,12 @@ export function jsonIn(text) {
 /** What's wrong with a value against the schema, as short lines (at most 8). Empty when it fits. */
 export function checkAnswer(schema, value, at = 'answer', out = []) {
   if (out.length >= 8 || !schema) return out;
+  // anyOf (zod's nullable objects, say): fits when one of them does
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length) {
+    const tries = schema.anyOf.map((s) => checkAnswer(s, value, at, []));
+    if (!tries.some((t) => !t.length)) out.push(...tries.sort((a, b) => a.length - b.length)[0]);
+    return out.slice(0, 8);
+  }
   const types = [schema.type].flat().filter(Boolean);
   const type = Array.isArray(value) ? 'array' : value === null ? 'null'
     : typeof value === 'number' && Number.isInteger(value) ? 'integer' : typeof value;

@@ -28,6 +28,19 @@ export function apiError(e) {
   return new LlmError('failed', `Claude API: ${e?.message || e}`, { status: e?.status });
 }
 
+let transform;
+/**
+ * A schema in the form structured output takes, made by the SDK's own transformJSONSchema: what the API can't hold
+ * to (a number's minimum, a string's maxLength, …) goes into the description, and every object is closed. A schema
+ * from zod (z.toJSONSchema) needs it. Without that part of the SDK, the schema goes as it is.
+ */
+export async function apiSchema(schema) {
+  if (transform === undefined) {
+    try { ({ transformJSONSchema: transform } = await import('@anthropic-ai/sdk/lib/transform-json-schema')); } catch { transform = null; }
+  }
+  return transform ? transform(schema) : schema;
+}
+
 /** One call. Resolves { data, text, cost, usage, model }. */
 export async function runApi(s, req) {
   const client = s.client || (s.client = await defaultClient());
@@ -41,7 +54,7 @@ export async function runApi(s, req) {
     ...(req.system ? { system: req.system } : {}),
     messages: [{ role: 'user', content }],
     thinking: { type: 'adaptive' },
-    output_config: { ...(effort ? { effort } : {}), ...(req.schema ? { format: { type: 'json_schema', schema: req.schema } } : {}) },
+    output_config: { ...(effort ? { effort } : {}), ...(req.schema ? { format: { type: 'json_schema', schema: await apiSchema(req.schema) } } : {}) },
     ...(fallback ? { betas: [FALLBACK_BETA], fallbacks: 'default' } : {}),
   };
   let response;
