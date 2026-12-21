@@ -105,7 +105,7 @@ await users.add({ name: 'Bo', login: 'bo@example.com', password: 'a long passwor
 const limiter = createLimiter();
 const ip = limitKey(req, { trustProxy });     // the caller's address (an IPv6 one as its /64)
 if (limiter.wait(ip)) return send(429);
-const who = await users.signInWithPassword(login, password);   // or signInWithCode(code)
+const who = await users.signInWithPassword(login, password, { key: ip });   // or signInWithCode(code); busy: 503
 if (!who) { limiter.fail(ip); return send(401); }
 limiter.ok(ip);
 res.setHeader('Set-Cookie', users.cookieFor(req, who));
@@ -122,7 +122,8 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - A new role counts on the next request.
   - Users are never deleted, so a change log can always name who made a change (`actor` is `user:<id>`, and `actorName()` gives the name).
 - **The table** (`users` by default) is created if missing, and missing columns are added to an existing one. An app's own columns are left alone and come back in `user.row`, except those in `secretColumns`. It works with `node:sqlite` and with `better-sqlite3`.
-- **Errors** for bad input carry an HTTP `status` and a `code` to word the app's own message by: `no_user`, `name_missing`, `name_too_long` (`max`), `bad_role` (`roles`), `bad_login`, `login_taken`, `login_missing`, `password_too_short` (`min`) or `setup_expired`. The `message` is English.
+- **Errors** for bad input carry an HTTP `status` and a `code` to word the app's own message by: `no_user`, `name_missing`, `name_too_long` (`max`), `bad_role` (`roles`), `bad_login`, `login_taken`, `login_missing`, `password_too_short` (`min`), `setup_expired` or `busy` (503, too many sign-ins at once). The `message` is English.
+- **Password checks take turns**, so guesses sent all at once (from many addresses) can't run the server out of memory or CPU: 2 at a time, 16 waiting, at most 2 from one `key` (the caller's `limitKey`). Beyond that `signInWithPassword` throws `busy` (status 503) at once: tell the person to try again in a moment. Nobody is locked out for longer than the queue takes to drain. `checks: createCheckQueue({ running, waiting, perKey })` sets other numbers, and an app that checks passwords itself (`checkPassword`) can use one too; `checks: false` turns the cap off.
 - **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use doesn't end on a fixed date.
 - **The secret** signs the cookies and the code lookups. `loadSecret(file)` reads it, or makes it the first time (mode 0600). A broken file is an error, never replaced: a new secret signs everyone out and makes every personal code stop working.
 - **familykeeper's** users, codes and session cookies carry over unchanged with the same secret and cookie name. The tests show it.
@@ -138,6 +139,7 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - `makeCode` and `normalizeCode` for personal codes.
   - `createSessions` for signed cookies with a version and no server state.
   - `createLimiter` for the wait after wrong tries.
+  - `createCheckQueue` for the cap on password checks.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
 
 ### Sessions kept on the server

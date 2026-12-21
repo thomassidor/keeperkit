@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- `createCheckQueue({ running, waiting, perKey })`: a cap on password checks, 2 at a time, 16 waiting and 2 from one key
+  by default. Beyond that a check is refused at once with `busy` (status 503), never held, so nobody is locked out
+  longer than the queue takes to drain.
+- `createUsers` checks passwords through one (option `checks`, `false` to turn it off). `signInWithPassword(login,
+  password, { key })` takes the caller's `limitKey`, and throws `busy` when there is no room: **an app's sign-in route
+  should answer it with 503 and "try again in a moment"**. Replaces Panelkeeper's logins one at a time and
+  Tallykeeper's limit for all addresses together.
+
 ## 0.5.2
 
 - `keeperkit/llm` knows Claude Mythos 5.2 (`claude-mythos-5-2`, short name `mythos`; verified organizations only):

@@ -57,6 +57,14 @@ export function createStoredSessions(options?: {
 export interface Limiter { wait(key: string): number; fail(key: string): void; ok(key: string): void }
 export function createLimiter(options?: { max?: number; windowMs?: number; backoffMs?: number; maxDelayMs?: number; now?: () => number }): Limiter;
 
+export interface CheckQueue {
+  /** Runs check() when there is room and gives its result; throws `busy` (status 503) at once when there is none. */
+  run<T>(check: () => Promise<T> | T, key?: string): Promise<T>;
+  readonly size: { running: number; waiting: number };
+}
+/** A cap on password checks: `running` at a time, `waiting` behind them, at most `perKey` from one key. Defaults 2, 16, 2. */
+export function createCheckQueue(options?: { running?: number; waiting?: number; perKey?: number }): CheckQueue;
+
 /** node:sqlite's DatabaseSync, better-sqlite3's Database, or anything with the same prepare and exec. */
 export interface SqliteDatabase {
   exec(sql: string): unknown;
@@ -107,7 +115,7 @@ export interface Users {
   countAtLeast(role: string): number;
   actorName(actor: string): string;
   signInWithCode(code: string): Promise<User | null>;
-  signInWithPassword(login: string, password: string): Promise<User | null>;
+  signInWithPassword(login: string, password: string, options?: { key?: string }): Promise<User | null>;
   /** A Set-Cookie value. */
   cookieFor(req: IncomingMessage, user: { id: number }): string;
   clearCookie(req: IncomingMessage): string;
@@ -124,6 +132,8 @@ export function createUsers(db: SqliteDatabase, options: {
   setupHours?: number;
   /** Sessions kept on the server (createStoredSessions) instead of signed cookies. */
   sessions?: StoredSessions;
+  /** Password checks take turns here (default createCheckQueue()); false turns the cap off. */
+  checks?: CheckQueue | false;
 }): Users;
 
 export interface TokenKind {
