@@ -172,3 +172,87 @@ test("familykeeper's users table, codes and cookies carry over with the same sec
   const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   assert.ok(cols.includes('login') && cols.includes('password_hash'), 'the missing columns were added');
 });
+
+test('the first admin: a setup code at every start until they choose a password, then nothing', async () => {
+  const db = new DatabaseSync(':memory:');
+  const users = createUsers(db, { secret: newSecret(), roles: ['member', 'admin'], cookieName: 'app' });
+  const first = await users.ensureAdmin({ login: 'Admin@Example.com', name: 'Thomas' });
+  assert.equal(first.user.role, 'admin');
+  assert.equal(first.user.login, 'admin@example.com');
+  assert.equal(first.user.hasPassword, false);
+  assert.equal(first.user.hasSetupCode, true);
+  assert.ok(Date.parse(first.expiresAt) - Date.now() > 23.9 * 36e5, 'lasts 24 hours');
+  assert.match(first.setupCode, /^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/);
+  assert.equal(first.user.hasCode, false, 'no personal code: a setup code is not a way to sign in for good');
+
+  // the next start: the same admin, a new code; the old one stops working
+  const second = await users.ensureAdmin({ login: 'admin@example.com' });
+  assert.equal(second.user.id, first.user.id);
+  assert.equal(users.list().length, 1);
+  assert.equal(await users.signInWithSetupCode(first.setupCode), null);
+
+  const me = await users.signInWithSetupCode(second.setupCode.toUpperCase());
+  assert.equal(me.mustSetPassword, true);
+  const set = users.cookieFor(req(), me);
+  const maxAge = Number(/Max-Age=(\d+)/.exec(set)[1]);
+  assert.ok(maxAge > 23.9 * 3600 && maxAge <= 24 * 3600, 'the setup session lasts as long as the code');
+  const browser = req(cookieOf(set));
+  assert.equal(users.fromRequest(browser).mustSetPassword, true, 'the app allows nothing but choosing a password');
+  assert.equal(await users.signInWithPassword('admin@example.com', 'anything at all'), null);
+
+  const after = await users.setPassword(me.id, 'my own long password');
+  assert.equal(after.hasSetupCode, false);
+  assert.equal(after.mustSetPassword, false);
+  assert.equal(users.fromRequest(browser), null, 'the setup session ends');
+  assert.equal(await users.signInWithSetupCode(second.setupCode), null, 'the code is retired');
+  const signedIn = await users.signInWithPassword('admin@example.com', 'my own long password');
+  assert.equal(signedIn.mustSetPassword, false);
+  assert.equal(users.fromRequest(req(cookieOf(users.cookieFor(req(), signedIn)))).mustSetPassword, false);
+  assert.equal(await users.ensureAdmin({ login: 'admin@example.com' }), null, 'an admin with a password: nothing to do');
+});
+
+test('setup codes for people added later, and for a reset; they expire', async () => {
+  const db = new DatabaseSync(':memory:');
+  const users = createUsers(db, { secret: newSecret(), roles: ['member', 'admin'], setupHours: 48 });
+  const { user, setupCode, expiresAt, code } = await users.add({ name: 'Bo', login: 'bo@example.com', setup: true }, 'user:1');
+  assert.equal(code, null);
+  assert.ok(Date.parse(expiresAt) - Date.now() > 47.9 * 36e5, 'setupHours');
+  assert.equal(user.hasSetupCode, true);
+  await assert.rejects(users.add({ name: 'NoLogin', setup: true }), (e) => e.status === 400);
+  const bo = await users.signInWithSetupCode(setupCode);
+  await users.setPassword(bo.id, 'bo has a long password');
+
+  // forgot it: the admin hands over a new setup code; the old password still works until a new one is set
+  const reset = users.issueSetupCode(bo.id, { hours: 1 });
+  assert.ok(await users.signInWithPassword('bo@example.com', 'bo has a long password'));
+  assert.equal((await users.signInWithSetupCode(reset.setupCode)).mustSetPassword, true);
+
+  // an expired code signs no one in, and its session stops working
+  const browser = req(cookieOf(users.cookieFor(req(), await users.signInWithSetupCode(reset.setupCode))));
+  db.prepare('UPDATE users SET setup_expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), bo.id);
+  assert.equal(await users.signInWithSetupCode(reset.setupCode), null);
+  assert.equal(users.fromRequest(browser), null);
+  assert.equal(users.get(bo.id).hasSetupCode, false);
+  users.setDisabled(bo.id, true);
+  const again = users.issueSetupCode(bo.id);
+  assert.equal(await users.signInWithSetupCode(again.setupCode), null, 'a user turned off can not use one');
+
+  assert.throws(() => users.issueSetupCode((users.list().find((u) => u.login === null) || { id: 999 }).id), (e) => e.status === 404 || e.status === 400);
+  const secretCols = Object.keys(users.get(bo.id).row).filter((k) => /setup_(lookup|hash)/.test(k));
+  assert.deepEqual(secretCols, [], 'setup codes are never shown');
+});
+
+test('ensureAdmin gives an admin without a login name the one asked for, and refuses a login someone else has', async () => {
+  const db = new DatabaseSync(':memory:');
+  const users = createUsers(db, { secret: newSecret(), roles: ['member', 'admin'] });
+  const { user: old } = await users.add({ name: 'Old admin', role: 'admin' });
+  await users.add({ name: 'Member', login: 'taken@example.com', password: 'a long password!' });
+  const r = await users.ensureAdmin({ login: 'boss@example.com' });
+  assert.equal(r.user.id, old.id);
+  assert.equal(r.user.login, 'boss@example.com');
+  const db2 = new DatabaseSync(':memory:');
+  const u2 = createUsers(db2, { secret: newSecret(), roles: ['member', 'admin'] });
+  await u2.add({ name: 'Member', login: 'taken@example.com', password: 'a long password!' });
+  await assert.rejects(u2.ensureAdmin({ login: 'taken@example.com' }), (e) => e.status === 409);
+  await assert.rejects(u2.ensureAdmin({}), (e) => e.status === 400);
+});

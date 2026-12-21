@@ -21,19 +21,20 @@ import { createSessions } from './session.js';
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const now = () => new Date().toISOString();
-const SECRET_COLUMNS = new Set(['code_lookup', 'code_hash', 'password_hash']);
+const SECRET_COLUMNS = new Set(['code_lookup', 'code_hash', 'password_hash', 'setup_lookup', 'setup_hash']);
 
 // the columns this module uses, as they can be added to an existing table
 const COLUMNS = {
   note: 'TEXT', login: 'TEXT', password_hash: 'TEXT', code_lookup: 'TEXT', code_hash: 'TEXT',
   session_version: 'INTEGER NOT NULL DEFAULT 1', created_by: 'TEXT', disabled_at: 'TEXT', last_seen_at: 'TEXT',
+  setup_lookup: 'TEXT', setup_hash: 'TEXT', setup_expires_at: 'TEXT',
 };
 
 const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLowerCase();
 
 export function createUsers(db, {
   secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',
-  trustProxy = true, minPasswordLength = 10,
+  trustProxy = true, minPasswordLength = 10, setupHours = 24,
 } = {}) {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
   if (!roles.length) throw new Error('Give at least one role.');
@@ -44,22 +45,27 @@ export function createUsers(db, {
   db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, note TEXT, login TEXT,
     password_hash TEXT, code_lookup TEXT, code_hash TEXT, session_version INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL, created_by TEXT, disabled_at TEXT, last_seen_at TEXT)`);
+    created_at TEXT NOT NULL, created_by TEXT, disabled_at TEXT, last_seen_at TEXT,
+    setup_lookup TEXT, setup_hash TEXT, setup_expires_at TEXT)`);
   const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
   for (const [col, type] of Object.entries(COLUMNS)) if (!have.has(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_login ON ${table}(login)`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_code_lookup ON ${table}(code_lookup)`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_setup_lookup ON ${table}(setup_lookup)`);
 
   const q = (sql) => db.prepare(sql);
   const st = {
     byId: q(`SELECT * FROM ${table} WHERE id = ?`),
     byLookup: q(`SELECT * FROM ${table} WHERE code_lookup = ?`),
     byLogin: q(`SELECT * FROM ${table} WHERE login = ?`),
+    bySetup: q(`SELECT * FROM ${table} WHERE setup_lookup = ?`),
     all: q(`SELECT * FROM ${table} ORDER BY disabled_at IS NOT NULL, name COLLATE NOCASE`),
     insert: q(`INSERT INTO ${table} (name, role, note, login, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)`),
     setCode: q(`UPDATE ${table} SET code_lookup = ?, code_hash = ?, session_version = session_version + 1 WHERE id = ?`),
     dropCode: q(`UPDATE ${table} SET code_lookup = NULL, code_hash = NULL, session_version = session_version + 1 WHERE id = ?`),
-    setPassword: q(`UPDATE ${table} SET password_hash = ?, session_version = session_version + 1 WHERE id = ?`),
+    setPassword: q(`UPDATE ${table} SET password_hash = ?, setup_lookup = NULL, setup_hash = NULL, setup_expires_at = NULL, session_version = session_version + 1 WHERE id = ?`),
+    setSetup: q(`UPDATE ${table} SET setup_lookup = ?, setup_hash = ?, setup_expires_at = ? WHERE id = ?`),
+    active: q(`SELECT * FROM ${table} WHERE disabled_at IS NULL ORDER BY id`),
     rehash: q(`UPDATE ${table} SET password_hash = ? WHERE id = ?`),
     update: q(`UPDATE ${table} SET name = ?, role = ?, note = ?, login = ? WHERE id = ?`),
     disable: q(`UPDATE ${table} SET disabled_at = ?, session_version = session_version + 1 WHERE id = ?`),
@@ -70,6 +76,8 @@ export function createUsers(db, {
   };
 
   const lookupOf = (code) => crypto.createHmac('sha256', String(secret)).update(`user-code:${normalizeCode(code)}`).digest('hex');
+  const setupLookupOf = (code) => crypto.createHmac('sha256', String(secret)).update(`setup-code:${normalizeCode(code)}`).digest('hex');
+  const setupPending = (u) => Boolean(u.setup_hash && u.setup_expires_at && Date.parse(u.setup_expires_at) > Date.now());
   // a code's hash: scrypt on the normalized code; "salt:hex" is how familykeeper stored it (scrypt's defaults)
   const codeHash = (code) => { const salt = crypto.randomBytes(16).toString('hex'); return `${salt}:${crypto.scryptSync(normalizeCode(code), salt, 32).toString('hex')}`; };
   const codeMatches = (code, stored) => {
@@ -80,13 +88,14 @@ export function createUsers(db, {
   };
 
   /** What may be shown of a user: never the secret columns. row has every other column, the app's own too. */
-  function view(u) {
+  function view(u, { mustSetPassword = false } = {}) {
     if (!u) return null;
     const row = Object.fromEntries(Object.entries(u).filter(([k]) => !SECRET_COLUMNS.has(k)));
     return {
       id: u.id, name: u.name, role: u.role, note: u.note ?? null, login: u.login ?? null,
       createdAt: u.created_at, createdBy: u.created_by ?? null, disabledAt: u.disabled_at ?? null, lastSeenAt: u.last_seen_at ?? null,
-      hasCode: Boolean(u.code_hash), hasPassword: Boolean(u.password_hash), actor: `user:${u.id}`, row,
+      hasCode: Boolean(u.code_hash), hasPassword: Boolean(u.password_hash),
+      hasSetupCode: setupPending(u), setupExpiresAt: setupPending(u) ? u.setup_expires_at : null, mustSetPassword, actor: `user:${u.id}`, row,
     };
   }
   const must = (id) => { const u = st.byId.get(Number(id)); if (!u) throw httpError(404, 'No such user.'); return u; };
@@ -121,15 +130,56 @@ export function createUsers(db, {
    * Add a person. With a password (and a login name), they sign in with those; with code: true (the default
    * without a password), they get a personal code. Returns { user, code }: show the code once, it isn't kept.
    */
-  async function add({ name, role = roles[0], note = null, login = null, password = null, code = password == null }, by = null) {
+  async function add({ name, role = roles[0], note = null, login = null, password = null, setup = false, code = password == null && !setup }, by = null) {
     const n = cleanName(name), r = cleanRole(role), l = cleanLogin(login);
     if (password != null) { checkLength(password); if (!l) throw httpError(400, 'A password needs a login name to go with it.'); }
+    if (setup && !l) throw httpError(400, 'Someone who chooses a password needs a login name.');
     const hash = password != null ? await hashPassword(password) : null;
     const id = Number(st.insert.run(n, r, cleanNote(note), l, now(), by).lastInsertRowid);
     if (hash) st.rehash.run(hash, id);
     let made = null;
     if (code) { made = newCode(); st.setCode.run(lookupOf(made), codeHash(made), id); }
-    return { user: view(st.byId.get(id)), code: made };
+    if (setup) return { ...issueSetupCode(id), code: made };
+    return { user: view(st.byId.get(id)), code: made, setupCode: null, expiresAt: null };
+  }
+
+  /**
+   * A one-time setup code: whoever signs in with it must choose a password (for the user's login name) before
+   * anything else. It lasts `hours` (setupHours, 24, by default), and stops working when the password is set or a
+   * new setup code is made. Returns { user, setupCode, expiresAt }: hand the code over once, it isn't kept.
+   */
+  function issueSetupCode(id, { hours = setupHours } = {}) {
+    const u = must(id);
+    if (!u.login) throw httpError(400, 'Give the user a login name first: the password they choose goes with it.');
+    let setupCode;
+    do { setupCode = makeCode(); } while (st.bySetup.get(setupLookupOf(setupCode)));
+    const expiresAt = new Date(Date.now() + hours * 36e5).toISOString();
+    st.setSetup.run(setupLookupOf(setupCode), codeHash(setupCode), expiresAt, u.id);
+    return { user: view(st.byId.get(u.id)), setupCode, expiresAt };
+  }
+
+  /**
+   * For start-up: makes sure someone can become the first admin without a hash in a secret. While no active user
+   * with `role` (the highest role by default) has a password, it makes that admin (with `login` and `name`) if there
+   * is none, and returns a fresh setup code for them: { user, setupCode, expiresAt }, to show once (the app's log).
+   * Every call makes a new code, so the last one shown is the one that works. Once an admin has a password: null.
+   */
+  async function ensureAdmin({ login, name = 'Admin', role = roles.at(-1), hours = setupHours } = {}) {
+    cleanRole(role);
+    const admins = st.active.all().filter((u) => atLeast(u.role, role));
+    if (admins.some((u) => u.password_hash)) return null;
+    if (!normalLogin(login)) throw httpError(400, 'ensureAdmin needs the login name the admin will use.');
+    // the login name may already be one of these admins'
+    const holder = st.byLogin.get(normalLogin(login));
+    const l = cleanLogin(login, holder && admins.some((a) => a.id === holder.id) ? holder.id : null);
+    let u = admins.find((a) => a.login === l) || admins.find((a) => !a.login) || admins[0];
+    if (!u) {
+      if (st.byLogin.get(l)) throw httpError(409, `"${l}" is someone else's login name: give the admin another one.`);
+      u = st.byId.get((await add({ name, role, login: l, code: false })).user.id);
+    } else if (!u.login) {
+      update(u.id, { login: l });
+    }
+    return issueSetupCode(u.id, { hours });
   }
 
   /** A new personal code; the old one stops working and every session of theirs ends. */
@@ -142,7 +192,10 @@ export function createUsers(db, {
   /** No personal code any more (sessions end). */
   function removeCode(id) { const u = must(id); st.dropCode.run(u.id); return view(st.byId.get(u.id)); }
 
-  /** A new password (null: none); every session of theirs ends. */
+  /**
+   * A new password (null: none); every session of theirs ends, and a setup code stops working. After a user sets
+   * their own, sign them in again: res.setHeader('Set-Cookie', users.cookieFor(req, user)).
+   */
   async function setPassword(id, password) {
     const u = must(id);
     if (password != null) { checkLength(password); if (!u.login) throw httpError(400, 'Give the user a login name first.'); }
@@ -192,6 +245,19 @@ export function createUsers(db, {
     return usable(u) && u.code_hash && codeMatches(typed, u.code_hash) ? seen(u) : null;
   }
 
+  /**
+   * The user a setup code belongs to, with mustSetPassword: true, or null (a wrong or expired code). Their session
+   * (cookieFor) is good for choosing a password and nothing else: the app checks user.mustSetPassword.
+   */
+  async function signInWithSetupCode(code) {
+    const typed = normalizeCode(code);
+    if (!typed) return null;
+    const u = st.bySetup.get(setupLookupOf(typed));
+    if (!usable(u) || !setupPending(u) || !codeMatches(typed, u.setup_hash)) return null;
+    st.seen.run(now(), u.id);
+    return view(st.byId.get(u.id), { mustSetPassword: true });
+  }
+
   // checked against when the login name is unknown, so a wrong name takes as long as a wrong password
   let dummy = null;
   /** The user a login name and password belong to, or null. A hash made with weaker settings is made again. */
@@ -207,20 +273,31 @@ export function createUsers(db, {
     return seen(u);
   }
 
-  /** The Set-Cookie value that signs the user in on this browser (days by role when `days` is an object). */
+  /**
+   * The Set-Cookie value that signs the user in on this browser (days by role when `days` is an object). For a user
+   * from signInWithSetupCode, a session for choosing a password only, for as long as the setup code lasts.
+   */
   function cookieFor(req, user) {
     const u = must(user.id);
+    if (user.mustSetPassword) {
+      if (!setupPending(u)) throw httpError(400, 'That setup code has expired.');
+      return sessions.issue(req, { subject: `s${u.id}`, version: u.session_version, days: (Date.parse(u.setup_expires_at) - Date.now()) / 864e5 });
+    }
     return sessions.issue(req, { subject: `u${u.id}`, version: u.session_version, days: daysFor(u.role) });
   }
   const clearCookie = (req) => sessions.clear(req);
 
-  /** The signed-in user of a request, or null (no cookie, a bad or old one, a user turned off). */
+  /**
+   * The signed-in user of a request, or null (no cookie, a bad or old one, a user turned off). A session from a
+   * setup code gives the user with mustSetPassword: true while the code lasts.
+   */
   function fromRequest(req) {
     const s = sessions.read(req);
-    const m = s && /^u(\d+)$/.exec(s.subject);
+    const m = s && /^([us])(\d+)$/.exec(s.subject);
     if (!m) return null;
-    const u = st.byId.get(Number(m[1]));
+    const u = st.byId.get(Number(m[2]));
     if (!usable(u) || Number(u.session_version) !== s.version) return null;
+    if (m[1] === 's') return setupPending(u) ? view(u, { mustSetPassword: true }) : null;
     // last seen, at most every ten minutes
     if (!u.last_seen_at || Date.now() - Date.parse(u.last_seen_at) > 10 * 60e3) return seen(u);
     return view(u);
@@ -229,5 +306,6 @@ export function createUsers(db, {
   return {
     roles, atLeast, add, resetCode, removeCode, setPassword, update, setDisabled, signOutEverywhere, get, list,
     countAtLeast, actorName, signInWithCode, signInWithPassword, cookieFor, clearCookie, fromRequest,
+    issueSetupCode, ensureAdmin, signInWithSetupCode,
   };
 }
