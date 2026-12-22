@@ -88,12 +88,13 @@ const r = await runToolLoop({
 
 ```js
 import { DatabaseSync } from 'node:sqlite';
-import { createUsers, createLimiter, loadSecret } from 'keeperkit/auth';
-import { checkRequest, limitKey } from 'keeperkit/http';
+import { createUsers, createSignInLimit, loadSecret } from 'keeperkit/auth';
+import { checkRequest } from 'keeperkit/http';
 
 const trustProxy = process.env.APP_TRUST_PROXY || 'loopback';   // Caddy on the same box
+const secret = process.env.APP_SECRET || loadSecret('data/session.secret');   // made the first time
 const users = createUsers(new DatabaseSync('app.db'), {
-  secret: process.env.APP_SECRET || loadSecret('data/session.secret'),   // made the first time
+  secret,
   roles: ['viewer', 'contributor', 'admin'], // rising order
   cookieName: 'app_session',
   days: { viewer: 90, admin: 30 },          // or one number
@@ -103,14 +104,13 @@ const users = createUsers(new DatabaseSync('app.db'), {
 const { user, code } = await users.add({ name: 'Ada', role: 'admin' });                       // a personal code
 await users.add({ name: 'Bo', login: 'bo@example.com', password: 'a long password', role: 'viewer' });
 
-// sign-in route
-const limiter = createLimiter();
-const ip = limitKey(req, { trustProxy });     // the caller's address (an IPv6 one as its /64)
-if (limiter.wait(ip)) return send(429);
-const who = await users.signInWithPassword(login, password, { key: ip });   // or signInWithCode(code); busy: 503
-if (!who) { limiter.fail(ip); return send(401); }
-limiter.ok(ip);
-res.setHeader('Set-Cookie', users.cookieFor(req, who));
+const signIns = createSignInLimit({ secret, trustProxy, cookieName: 'app_known' });   // one, for as long as the app runs
+
+// sign-in route; with a code: signIns.run(req, null, () => users.signInWithCode(code)). It throws busy: 503
+const { who, wait, cookies } = await signIns.run(req, login, (key) => users.signInWithPassword(login, password, { key }));
+if (wait) return send(429, { 'Retry-After': Math.ceil(wait / 1000) });
+if (!who) return send(401);
+res.setHeader('Set-Cookie', [users.cookieFor(req, who), ...cookies]);
 
 // every request
 const refused = checkRequest(req, { trustProxy });   // requests from another website
@@ -126,6 +126,13 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
 - **The table** (`users` by default) is created if missing, and missing columns are added to an existing one. An app's own columns are left alone and come back in `user.row`, except those in `secretColumns`. It works with `node:sqlite` and with `better-sqlite3`.
 - **Errors** for bad input carry an HTTP `status` and a `code` to word the app's own message by: `no_user`, `name_missing`, `name_too_long` (`max`), `bad_role` (`roles`), `bad_login`, `login_taken`, `login_missing`, `password_too_short` (`min`), `setup_expired` or `busy` (503, too many sign-ins at once). The `message` is English.
 - **Password checks take turns**, so guesses sent all at once (from many addresses) can't run the server out of memory or CPU: 2 at a time, 16 waiting, at most 2 from one `key` (the caller's `limitKey`; without one a check counts only towards the totals). Beyond that `signInWithPassword` throws `busy` (status 503) at once: tell the person to try again in a moment. Nobody is locked out for longer than the queue takes to drain. `checks: createCheckQueue({ running, waiting, perKey })` sets other numbers, and an app that checks passwords itself (`checkPassword`) can use one too; `checks: false` turns the cap off.
+- **Guessing is limited** by `createSignInLimit`, by address and by account:
+  - **An address** waits 1 s, 2 s, 4 s … after each wrong try, and after 10 in 15 minutes for those to end. A right sign-in forgets only the wrong tries at that same account, so an account of one's own gives no fresh tries at another.
+  - **An account** has 20 wrong tries, wherever they come from, and gets one back every 30 seconds (`accountTries`, `accountEveryMs`). Beyond that a try waits for the next one: guessing is slowed to 120 an hour, and the account is never locked. One address can't use that up, as its own limit stops it first (keep `accountTries` above `max`).
+  - **Strangers hold up only strangers.** A browser that has signed in to the account before (the `known_browser` cookie, for a year, in `cookies`) or an address that has (kept in memory) has a separate allowance. A known browser doesn't share its address's limit either. What's left: while someone guesses at an account from many addresses, its owner may have to try more than once from a new browser at a new address. A passkey or a personal code still works there.
+  - **A name nobody has** gets the same answers as one that exists.
+  - **Codes** (personal and setup codes) name no account, so pass `null` for the login: only the address counts, and a right code forgets no wrong tries. They are too long to guess (59 bits).
+  - **An app without login names** passes a fixed one (`'admin'`). One that checks the password itself gives the user or `true` from the function.
 - **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use doesn't end on a fixed date.
 - **The secret** signs the cookies and the code lookups. `loadSecret(file)` reads it, or makes it the first time (mode 0600). A broken file is an error, never replaced: a new secret signs everyone out and makes every personal code stop working.
 - **familykeeper's** users, codes and session cookies carry over unchanged with the same secret and cookie name. The tests show it.
@@ -140,7 +147,7 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - `hashPassword` and `checkPassword`: scrypt, written `scrypt:N:r:p:salt:key`. Older hashes in base64 or with `$` still read, and `needsRehash` flags weak ones.
   - `makeCode` and `normalizeCode` for personal codes.
   - `createSessions` for signed cookies with a version and no server state.
-  - `createLimiter` for the wait after wrong tries.
+  - `createLimiter` for the wait after wrong tries at something else than signing in.
   - `createCheckQueue` for the cap on password checks.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
 
@@ -158,9 +165,11 @@ users.register(me.id, body, { origin, name: 'Laptop' });           // passkey_ex
 // signing in: POST /login/passkey/options (rate-limit it per address), then POST /login/passkey
 res.json(users.signInOptions({ origin }));                         // → navigator.credentials.get({ publicKey })
 const who = users.signIn(body, { origin });                        // the user, or null; then cookieFor(req, who)
+res.setHeader('Set-Cookie', [users.cookieFor(req, who), ...signIns.remember(req, who.login)]);   // known for a password too
 ```
 
 - **The checks** are WebAuthn's without attestation: ES256, EdDSA and RS256 keys, the origin and site, user verification, the challenge (used once, 5 minutes, kept in memory) and a sign counter that may not go back. `node:crypto` only.
+- **A passkey can't be guessed**, so it needs no limit per account, and guesses at someone's password don't hold up their passkey: keep it out of `signIns.run`.
 - **A passkey signs in only a user who is still on.** Turning a user off, or `signOutEverywhere`, ends their sessions as before; removing a passkey (`removePasskey`) stops it signing in. Adding or removing one ends no session.
 - **Each user has one random user handle** for all their passkeys, never their id or name, which the authenticator keeps.
 - `listPasskeys(userId)` and `renamePasskey()` are for the account page. The table is `passkeys` (`passkeys: { table }`); Tallykeeper's carries over, with `user_handle` set to the handles its passkeys were made with.
