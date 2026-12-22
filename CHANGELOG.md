@@ -12,6 +12,16 @@
   - `signIns.remember(req, login)` makes the browser known after a passkey sign-in.
 - `createLimiter`: `fail(key, part)` and `ok(key, part)`, to forget the wrong tries at one thing only. Without `part` it
   works as before.
+- **Stronger password hashes**: scrypt with N=2^15, r=8, p=3 (p was 1), one of the settings OWASP advises.
+  - Every hash made before keeps working. `createUsers` makes it again at the person's next right sign-in. **A hash in an
+    app's config stays as it is** until someone makes a new one with `npx keeperkit password`.
+  - A check takes three times as long (0.5 s on a Celeron J4125 NAS, was 0.18) and the same 32 MiB. The cap stays at 2 at
+    a time and 16 waiting, so a flood takes no more CPU or memory than before, but a full queue takes longer to drain
+    (4.6 s there, was 1.7).
+  - A wrong password for an old hash takes as long as a login name nobody has, so the time doesn't tell which accounts
+    exist.
+  - `needsRehash` compares the work (N * r * p), so a hash with N=2^17 and p=1 isn't taken for a weak one.
+  - An app's test that expects `scrypt:32768:8:1:` changes to `scrypt:32768:8:3:`.
 
 ## 0.9.1
 
