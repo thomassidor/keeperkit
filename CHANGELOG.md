@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+The judgement calls from the security review. An app needs no change for them, but its users and clients may notice the
+ones in bold.
+
+- `keeperkit/auth`:
+  - **A session in use ends a year after signing in**: `renewCookie` renews it no further (`createUsers({ maxDays })`, 365;
+    `null` for no end, as before). For signed cookies the year counts from the last renewal before this version. A renewed
+    cookie also holds when the session began. Older versions don't read it, so going back to one signs those people out.
+  - `setPassword(id, password, { removePasskeys: true })` and `removePasskeys(userId)`. Without the option a new password
+    leaves the passkeys working, as before.
+  - Passkeys: starting many sign-ins keeps no one else's out. A challenge to sign in is signed, not kept in memory.
+  - `createTokens`: a `scope` that is given but `undefined` fits no token in `find`, `fromRequest` and `consume`. Before, a
+    typo in the app meant any scope.
+  - `sessions.list()` leaves out the sessions' CSRF tokens.
+  - `createSessions`: `issue` takes `start`, and `read` gives it back, for an app that renews the cookies itself.
+- `keeperkit/oauth`:
+  - **A client that asks only for scopes that don't exist gets `invalid_scope`.** Before, the consent page offered all of
+    them. Naming none still asks for all, and an unknown one beside a known one is left out.
+  - `verify(req, { scope })` with a scope that is `undefined` or empty lets no one in.
+  - `grantDays`: the longest a grant lasts, however often it is refreshed. Not set by default.
+- `keeperkit/http`: `checkRequest` and `requestRefusal` refuse a WebSocket from another website, as they do a change. An app
+  calls them in its `upgrade` handler.
+- `keeperkit/mcp`: a batch has at most 100 messages, and 4 of them run at a time.
+- `keeperkit/llm` on Windows: a command given by its name is looked for on `PATH` only, no longer in the app's current
+  folder first. One that is there needs its path (`.\tool`).
+
 ## 0.10.0
 
 Sign-in: a limit on guessing at each account, and stronger password hashes. What an app changes is in the README, under
