@@ -10,7 +10,7 @@ const args = process.argv.slice(2);
 const log = process.env.FAKE_CLI_LOG;
 let stdin = '';
 if (!(kind === 'claude' && args[0] === 'auth') && !(kind === 'codex' && args[0] === 'login')) for await (const c of process.stdin) stdin += c;
-const envKeys = ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'CODEX_HOME', 'KEEPERKIT_SCHEMA', 'KEEPERKIT_MODEL', 'KEEPERKIT_IMAGES', 'MY_SCHEMA'];
+const envKeys = ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'CODEX_HOME', 'OPENAI_API_KEY', 'CLAUDE_CODE_DISABLE_ATTACHMENTS', 'CLAUDE_CODE_DISABLE_FILE_MENTIONS', 'KEEPERKIT_SCHEMA', 'KEEPERKIT_MODEL', 'KEEPERKIT_IMAGES', 'MY_SCHEMA'];
 const schemaPath = process.env.KEEPERKIT_SCHEMA || process.env.MY_SCHEMA || (args.includes('--output-schema') ? args[args.indexOf('--output-schema') + 1] : null);
 const images = args.flatMap((a, i) => (a === '--image' ? [args[i + 1]] : [])).concat((process.env.KEEPERKIT_IMAGES || '').split('\n').filter(Boolean));
 let n = 0;
