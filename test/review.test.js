@@ -287,7 +287,7 @@ test('Codex: the strict form is valid, only its own nulls go, and effort is pass
   assert.deepEqual(checkAnswer(s, out), []);
   assert.deepEqual(stripNulls({ a: null, b: 1 }), { b: 1 }, 'without a schema, as before');
   const args = CLIS.codex.args({ effort: 'low' }, { effort: 'high' }, { images: [], answer: 'a' });
-  assert.equal(args[args.indexOf('-c') + 1], 'model_reasoning_effort=high');
+  assert.ok(args.includes('model_reasoning_effort=high'));
 });
 
 test('checkAnswer: const, number bounds, $ref, allOf and schemas for other properties', () => {

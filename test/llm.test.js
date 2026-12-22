@@ -44,6 +44,10 @@ test('Claude Code answers held to the schema, without tools or a saved session, 
       assert.equal(c.args[c.args.indexOf(flag) + 1], value, flag);
     }
     assert.ok(c.args.includes('--no-session-persistence'));
+    // a prompt in and an answer out: none of the CLI's own features
+    assert.ok(c.args.includes('--strict-mcp-config') && c.args.includes('--disable-slash-commands'));
+    assert.equal(c.env.CLAUDE_CODE_DISABLE_ATTACHMENTS, '1');
+    assert.equal(c.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS, '1');
     assert.deepEqual(JSON.parse(c.args[c.args.indexOf('--json-schema') + 1]), SCHEMA);
   } finally { f.restore(); }
 });
@@ -105,13 +109,15 @@ test('status says who Claude Code and Codex are signed in as', async () => {
 });
 
 test('Codex runs read-only, held to a strict schema, with images as files and its own home folder', async () => {
-  const f = withFake('codex');
+  const f = withFake('codex', { OPENAI_API_KEY: 'sk-should-not-pass' });
   try {
     const r = await createLlm({ backend: 'codex', command: f.cmd, model: 'gpt-test', configDir: path.join(f.dir, 'codex-home') })
       .ask({ system: 'Rules.', prompt: 'Judge', schema: SCHEMA, images: [PIXEL] });
     assert.deepEqual(r.data, { verdict: 'ok' }, 'the nulls of the strict schema are taken out');
     const [c] = f.calls();
     assert.equal(c.args[c.args.indexOf('--sandbox') + 1], 'read-only');
+    assert.ok(c.args.includes('features.shell_tool=false'));
+    assert.equal(c.env.OPENAI_API_KEY, undefined, 'a login of its own: no key from the environment');
     assert.deepEqual(c.schema.required, ['verdict', 'note'], 'every property is required');
     assert.deepEqual(c.schema.properties.note.type, ['string', 'null']);
     assert.deepEqual(c.images, [Buffer.from('fake png bytes').length]);

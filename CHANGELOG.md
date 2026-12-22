@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 Fixes from a security review.
 
+- `keeperkit/llm`, the CLI backends (**worth updating to soon** for an app that uses them):
+  - Claude Code and Codex start with fewer of their own features on: a call is a prompt in and an answer out.
+  - Codex with a `configDir`: `OPENAI_API_KEY` and `CODEX_API_KEY` in the environment are left out, as the README says.
 - `keeperkit/oauth`:
   - Registrations sent all at once from one address count towards `registrationsPerHour`. Before, each saw the count
     from before the others, so one address could fill all the places for clients.

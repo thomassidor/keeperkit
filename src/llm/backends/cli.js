@@ -33,7 +33,8 @@ export const CLIS = {
     // With a config folder the CLI uses the login kept there (one folder per account). Keys and tokens in the
     // environment would win over that login, so they're left out.
     env(s) {
-      const env = { ...process.env };
+      // the prompt goes to the model as it is
+      const env = { ...process.env, CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' };
       if (s.configDir) {
         env.CLAUDE_CONFIG_DIR = home(s.configDir);
         for (const k of Object.keys(env)) if (/^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN)$/i.test(k)) delete env[k];
@@ -43,7 +44,8 @@ export const CLIS = {
     // Images go as content blocks of one stream-json message; stream-json input needs stream-json output.
     args: (s, req) => ['-p', ...(s.model ? ['--model', s.model] : []), ...(req.effort || s.effort ? ['--effort', req.effort || s.effort] : []),
       ...(req.images?.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
-      '--tools', '', '--no-session-persistence',
+      // a prompt in and an answer out: none of the CLI's own features
+      '--tools', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
       ...(req.system ? ['--system-prompt', req.system] : []),
       ...(req.schema ? ['--json-schema', JSON.stringify(req.schema)] : [])],
     input(req) {
@@ -71,9 +73,16 @@ export const CLIS = {
   codex: {
     label: 'OpenAI Codex CLI', short: 'Codex', command: 'codex', holdsSchema: true, images: true, files: true, models: [], recommended: '',
     install: 'Install the Codex CLI (npm install -g @openai/codex), or give the path to codex as the command.',
-    env(s) { const env = { ...process.env }; if (s.configDir) env.CODEX_HOME = home(s.configDir); return env; },
-    // codex exec: no session kept, a read-only sandbox, the answer held to the schema and written to a file
-    args: (s, req, tmp) => ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--color', 'never',
+    env(s) {
+      const env = { ...process.env };
+      if (s.configDir) {
+        env.CODEX_HOME = home(s.configDir);
+        for (const k of Object.keys(env)) if (/^(OPENAI_API_KEY|CODEX_API_KEY)$/i.test(k)) delete env[k];
+      }
+      return env;
+    },
+    // codex exec: no session kept, a read-only sandbox, the answer held to the schema and written to a file. No shell
+    args: (s, req, tmp) => ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '-c', 'features.shell_tool=false', '--color', 'never',
       ...(req.schema ? ['--output-schema', tmp.schema] : []), '--output-last-message', tmp.answer,
       ...tmp.images.flatMap((f) => ['--image', f]), ...(s.model ? ['--model', s.model] : []),
       ...(req.effort || s.effort ? ['-c', `model_reasoning_effort=${req.effort || s.effort}`] : []), '-'],
