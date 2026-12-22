@@ -299,7 +299,8 @@ redirect(res, to);
     rebinding.
   - **Over stdio** (`serveStdio`) for Claude Code on the same machine: `claude mcp add app -- node bin/app.js mcp`.
   - **A tool** returns a string, `{ text, image: { data, mimeType }, isError }` or a whole MCP result. A throw is an
-    error result with its message, which the model reads (`onError` sees it too). `tools` can be a function of `ctx`
+    error result with its message, which the model reads (`onError` sees it too). Arguments come as the caller sent
+    them, not checked against `inputSchema`: a tool checks what it relies on. `tools` can be a function of `ctx`
     to show a caller fewer tools; `ctx.protocolVersion` is the version in use.
 - **The OAuth server** is what Claude's connector expects:
   - **Discovery:** a 401 with `WWW-Authenticate: Bearer resource_metadata=…` (`challenge`, `unauthorized`), the
@@ -313,7 +314,7 @@ redirect(res, to);
   - **Sign-in:** `GET /oauth/authorize` checks the client, the redirect, PKCE (S256 only) and the `resource`, then
     calls `onAuthorize` with the request. An unknown client or redirect gets an error page, never a redirect. The app
     answers with `approve(id, { subject, scopes, label })` or `deny(id)`, and sends the browser to the redirect it
-    gets. A request waits 10 minutes (`requestMinutes`) and is answered once. Its `id` holds the request itself, signed, so
+    gets. `scopes` narrows what was asked for (a list, or one string); left out, all of it is allowed. A request waits 10 minutes (`requestMinutes`) and is answered once. Its `id` holds the request itself, signed, so
     it is long (often 700 characters): a form field, not a column.
   - **Tokens:** `/oauth/token` takes form or JSON bodies, with public clients (PKCE alone) and secrets by Basic or
     in the body. Access tokens last an hour (`accessMinutes`). Refresh tokens last 30 days from each use

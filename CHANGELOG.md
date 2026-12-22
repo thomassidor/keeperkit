@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a security review.
+
+- `keeperkit/oauth`:
+  - Registrations sent all at once from one address count towards `registrationsPerHour`. Before, each saw the count
+    from before the others, so one address could fill all the places for clients.
+  - `approve(id, { scopes })` takes one string too, as a form sends one ticked box: whole names, with spaces between.
+    Before, `'read_all'` also allowed a scope named `read`, and an empty string allowed everything asked for.
+- `keeperkit/auth`:
+  - **`createUsers` with `sessions` (stored ones) also needs a `secret`** of at least 16 characters: it is the key of the
+    code lookups. Without one they were made with a key anyone can guess.
+  - The limiter goes through its keys at most once a minute. With over 10,000 addresses it did so on every wrong try.
+- `keeperkit/http`: an `X-Forwarded-For` entry that isn't an address ends the chain, so `clientAddress` and `limitKey`
+  give the last hop known and not something the caller may have written.
+
 ## 0.9.0
 
 Fixes from a review of the whole kit. **Worth updating to soon** for an app with passwords or `keeperkit/oauth`.

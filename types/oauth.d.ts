@@ -56,7 +56,7 @@ export interface OAuth {
   /** A waiting request by id, or null. */
   request(id: string): AuthorizationRequest | null;
   /** Allowed: where the browser goes next, with the code. */
-  approve(id: string, grant: { subject: string; scopes?: string[]; label?: string | null }): { redirect: string };
+  approve(id: string, grant: { subject: string; scopes?: string[] | string; label?: string | null }): { redirect: string };
   /** Declined: back to the client with access_denied. */
   deny(id: string): { redirect: string };
   /** The caller of a request with a Bearer token, or null. */

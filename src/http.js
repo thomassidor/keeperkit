@@ -125,11 +125,16 @@ export function clientAddress(req, { trustProxy = false } = {}) {
   const peer = plainAddress(req.socket?.remoteAddress);
   const t = proxyTrust(trustProxy);
   if (!t.headers(req)) return peer;
-  const chain = headerList(req.headers?.['x-forwarded-for']).map(plainAddress).filter((a) => net.isIP(a));
-  if (!chain.length) return peer;
-  if (t.hops) return chain[Math.max(0, chain.length - t.hops)];
-  for (let i = chain.length - 1; i >= 0; i--) if (!t.trusts(chain[i])) return chain[i];
-  return chain[0];
+  // from the nearest hop outwards. An entry that isn't an address ("unknown") ends it: what stands before it was
+  // written further out, by the caller perhaps, so the last hop known is the answer
+  const chain = headerList(req.headers?.['x-forwarded-for']).map(plainAddress);
+  let last = peer;
+  for (let i = chain.length - 1, hop = 1; i >= 0; i--, hop++) {
+    if (!net.isIP(chain[i])) return last;
+    last = chain[i];
+    if (t.hops ? hop >= t.hops : !t.trusts(last)) return last;
+  }
+  return last;
 }
 
 /**

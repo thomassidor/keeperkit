@@ -8,6 +8,7 @@
 
 export function createLimiter({ max = 10, windowMs = 15 * 60e3, backoffMs = 1000, maxDelayMs = 60e3, now = Date.now } = {}) {
   const tries = new Map();   // key -> { first, count, last }
+  let swept = -Infinity;
 
   const fresh = (key) => {
     const t = tries.get(key);
@@ -25,8 +26,12 @@ export function createLimiter({ max = 10, windowMs = 15 * 60e3, backoffMs = 1000
       return Math.max(0, backoff, blocked);
     },
     fail(key) {
-      // forget keys whose window has passed, so the map can't grow without end
-      if (tries.size > 10000) for (const [k, t] of tries) if (now() - t.first > windowMs) tries.delete(k);
+      // forget keys whose window has passed, so the map can't grow without end; at most once a minute, as going
+      // through them all on every wrong try would let many addresses keep the server busy
+      if (tries.size > 10000 && now() - swept > 60e3) {
+        swept = now();
+        for (const [k, t] of tries) if (now() - t.first > windowMs) tries.delete(k);
+      }
       const t = fresh(key);
       if (t) { t.count++; t.last = now(); } else tries.set(key, { first: now(), count: 1, last: now() });
     },
