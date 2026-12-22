@@ -43,6 +43,8 @@ export function createUsers(db, {
 } = {}) {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
   if (!roles.length) throw new Error('Give at least one role.');
+  // with stored sessions too: it is the key of the code lookups
+  if (!secret || String(secret).length < 16) throw new Error('createUsers needs a secret of at least 16 characters (loadSecret(file) keeps one).');
   const hidden = new Set([...SECRET_COLUMNS, ...secretColumns]);
   const rank = Object.assign(Object.create(null), Object.fromEntries(roles.map((r, i) => [r, i + 1])));   // no "constructor" in it
   // signed cookies (nothing kept), or sessions kept on the server (createStoredSessions), one per browser

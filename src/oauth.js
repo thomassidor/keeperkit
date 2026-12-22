@@ -232,9 +232,14 @@ export function createOAuth(db, {
   async function register(req, res, body) {
     if (!registration) throw new OAuthError('invalid_request', 'Clients are not registered here.', 404);
     const from = limitKey(req, { trustProxy });
-    const recent = (registrations.get(from) || []).filter((t) => now() - t < 3600e3);
-    if (recent.length >= registrationsPerHour) throw new OAuthError('invalid_request', 'Too many clients registered from here; try again later.', 429);
+    const recentOf = () => {
+      const recent = (registrations.get(from) || []).filter((t) => now() - t < 3600e3);
+      if (recent.length >= registrationsPerHour) throw new OAuthError('invalid_request', 'Too many clients registered from here; try again later.', 429);
+      return recent;
+    };
+    recentOf();                                          // over the limit already: the body isn't read
     const m = await readParams(req, body);
+    const recent = recentOf();                           // again: others from here may have registered meanwhile
     const uris = m.redirect_uris;
     if (!Array.isArray(uris) || !uris.length || uris.length > 10) throw new OAuthError('invalid_redirect_uri', 'Give redirect_uris: 1 to 10 addresses.');
     for (const x of uris) { const p = redirectProblem(x); if (p) throw new OAuthError('invalid_redirect_uri', `The redirect URI ${String(x).slice(0, 200)} ${p}.`); }
@@ -362,12 +367,14 @@ export function createOAuth(db, {
 
   /**
    * The person allowed the client: { redirect }, where the browser goes next (with the code). subject is who they
-   * are in the app (a token's subject later); scopes can narrow the ones asked for; label is shown in grants().
+   * are in the app (a token's subject later); scopes can narrow the ones asked for (a list, or one string with spaces
+   * between, as a form sends one ticked box; left out: all of them); label is shown in grants().
    */
   function approve(id, { subject, scopes: granted, label = null } = {}) {
     if (!subject || typeof subject !== 'string') throw new Error('approve() needs the subject: who allowed it.');
     const p = take(id);
-    const sc = granted ? p.scopes.filter((s) => granted.includes(s)) : p.scopes;
+    const allowed = granted == null ? null : (Array.isArray(granted) ? granted : String(granted).split(/\s+/));   // whole names
+    const sc = allowed ? p.scopes.filter((s) => allowed.includes(s)) : p.scopes;
     if (!sc.length) return { redirect: errorRedirect(p.redirectUri, p.state, 'invalid_scope', 'No scope was allowed.') };
     const code = P.code + rand();
     st.tokenInsert.run(sha(code), 'code', null, p.client.id, iso(now() + codeMinutes * 60e3), iso(), JSON.stringify({
