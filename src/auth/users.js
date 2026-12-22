@@ -34,7 +34,8 @@ const COLUMNS = {
   setup_lookup: 'TEXT', setup_hash: 'TEXT', setup_expires_at: 'TEXT',
 };
 
-const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLowerCase();
+/** A login name as it is kept and looked up. */
+export const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLowerCase();
 
 export function createUsers(db, {
   secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',

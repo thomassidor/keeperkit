@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0 (not released yet)
+
+- `keeperkit/auth`: **`createSignInLimit`**, the limit on guessing for a sign-in route, by address and by account. **An
+  app changes its sign-in route to get it**: `signIns.run(req, login, check)` takes the place of `limiter.wait`, `fail`
+  and `ok`, and gives a cookie to send with the session's.
+  - A right sign-in forgets only the wrong tries at that same account. With `limiter.ok(ip)`, someone with an account
+    could sign in between guesses at another one and never wait.
+  - Guesses at one account are slowed wherever they come from: 20, then one every 30 seconds. Browsers and addresses
+    that signed in to it before aren't held up by strangers' tries, and no account is ever locked.
+  - `signIns.remember(req, login)` makes the browser known after a passkey sign-in.
+- `createLimiter`: `fail(key, part)` and `ok(key, part)`, to forget the wrong tries at one thing only. Without `part` it
+  works as before.
+
 ## 0.9.1
 
 Fixes from a security review.

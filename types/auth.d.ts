@@ -54,8 +54,39 @@ export function createStoredSessions(options?: {
   now?: () => number;
 }): StoredSessions;
 
-export interface Limiter { wait(key: string): number; fail(key: string): void; ok(key: string): void }
+export interface Limiter {
+  wait(key: string): number;
+  /** `part`: which of the things this key tries at. */
+  fail(key: string, part?: string | null): void;
+  /** Forgets the key's wrong tries; with `part`, only those. */
+  ok(key: string, part?: string | null): void;
+}
 export function createLimiter(options?: { max?: number; windowMs?: number; backoffMs?: number; maxDelayMs?: number; now?: () => number }): Limiter;
+
+export interface SignInLimit {
+  cookieName: string;
+  /**
+   * One try at signing in. `login` is the name typed, or null for a personal code or a setup code. check(key) runs unless
+   * the caller must wait (`wait`, in milliseconds, is 0 then), and gives the user, or anything falsy for a wrong try;
+   * what it throws (busy) is thrown on and counts as no try. `cookies` are Set-Cookie values to send with the session's.
+   */
+  run<T>(req: IncomingMessage, login: string | null | undefined, check: (key: string) => Promise<T> | T): Promise<{ who: NonNullable<T> | null; wait: number; cookies: string[] }>;
+  /** After a sign-in outside run() (a passkey): the Set-Cookie values that make this browser known to the account. */
+  remember(req: IncomingMessage, login: string | null | undefined): string[];
+}
+/** The limit on guessing at sign-in, by address and by account. */
+export function createSignInLimit(options: {
+  secret: string; trustProxy?: TrustProxy; cookieName?: string; sameSite?: 'Strict' | 'Lax' | 'None';
+  /** Force the Secure flag (true for a __Host- cookie), instead of HTTPS as the request says. */
+  secure?: boolean;
+  /** How long a browser or address that signed in stays known (365). */
+  knownDays?: number;
+  /** An account's allowance of wrong tries (20), and how often one comes back (30 seconds). Keep accountTries above max. */
+  accountTries?: number; accountEveryMs?: number;
+  /** One address's or known browser's limit, as in createLimiter. */
+  max?: number; windowMs?: number; backoffMs?: number; maxDelayMs?: number;
+  now?: () => number;
+}): SignInLimit;
 
 export interface CheckQueue {
   /** Runs check() when there is room and gives its result; throws `busy` (status 503) at once when there is none. */
