@@ -20,6 +20,9 @@ import readline from 'node:readline';
 
 export const MCP_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
+// a batch is one request, so it gets no more done at once than a few requests would
+const BATCH_MAX = 100, BATCH_AT_ONCE = 4;
+
 const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
 function toResult(r) {
@@ -140,7 +143,12 @@ export function createMcp({ name, version = '0.0.0', title, instructions, tools 
     // a batch (allowed by 2025-03-26 only) gets an array back
     if (Array.isArray(msg)) {
       if (!msg.length) return sendJson(res, 400, rpcError(null, -32600, 'An empty batch.'));
-      const out = (await Promise.all(msg.map((m) => handleMessage(m, c)))).filter(Boolean);
+      if (msg.length > BATCH_MAX) return sendJson(res, 400, rpcError(null, -32600, `A batch can have at most ${BATCH_MAX} messages.`));
+      const answers = [];
+      let next = 0;
+      const work = async () => { while (next < msg.length) { const i = next++; answers[i] = await handleMessage(msg[i], c); } };
+      await Promise.all(Array.from({ length: BATCH_AT_ONCE }, work));
+      const out = answers.filter(Boolean);
       return out.length ? sendJson(res, 200, out) : sendJson(res, 202);
     }
     const out = await handleMessage(msg, c);

@@ -174,7 +174,8 @@ const CROSS_SITE = { code: 'cross_site', message: 'Changes from another website 
  * - Without a login (needsLogin false), any request for a public host name (code "unknown_host", with `host`):
  *   that stops DNS rebinding, where a website's name points at the app's address and the browser takes it for
  *   the same origin.
- * - A change (anything but GET, HEAD, OPTIONS) whose Origin isn't this app, or that the browser marks cross-site
+ * - A change (anything but GET, HEAD, OPTIONS) or a WebSocket (call this in the "upgrade" handler too: a page may open
+ *   one to any site, and the browser sends the cookies it has for it) whose Origin isn't this app, or that the browser marks cross-site
  *   ("cross_site"); an Origin that isn't a URL ("bad_origin"). With requireOrigin, a change without an Origin too
  *   ("no_origin"): every browser in use sends one. Behind a trusted proxy (trustProxy, true by default),
  *   X-Forwarded-Host also counts as this app's name.
@@ -185,7 +186,8 @@ export function requestRefusal(req, { needsLogin = true, hosts = [], trustProxy 
     const name = hostName(host);
     return { code: 'unknown_host', host: name, message: `This app doesn't answer to "${name}". Add the name to its hosts setting if it's yours.` };
   }
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return null;
+  const webSocket = headerList(req.headers?.upgrade).some((u) => u.toLowerCase() === 'websocket');
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !webSocket) return null;
   const origin = req.headers?.origin;
   if (origin && origin !== 'null') {
     let o;
@@ -195,7 +197,7 @@ export function requestRefusal(req, { needsLogin = true, hosts = [], trustProxy 
     return theirs === host || (forwarded && theirs === forwarded) ? null : { ...CROSS_SITE };
   }
   if (origin === 'null' || req.headers?.['sec-fetch-site'] === 'cross-site') return { ...CROSS_SITE };
-  if (requireOrigin) return { code: 'no_origin', message: 'A change needs an Origin header.' };
+  if (requireOrigin) return { code: 'no_origin', message: `A ${webSocket ? 'WebSocket' : 'change'} needs an Origin header.` };
   return null;
 }
 

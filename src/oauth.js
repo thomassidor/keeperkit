@@ -123,7 +123,7 @@ async function readParams(req, given) {
 
 export function createOAuth(db, {
   issuer, resourcePath = '/mcp', resourceName, scopes = { mcp: 'Use the tools' }, onAuthorize,
-  accessMinutes = 60, refreshDays = 30, codeMinutes = 5, requestMinutes = 10, refreshLeewaySeconds = 60,
+  accessMinutes = 60, refreshDays = 30, codeMinutes = 5, requestMinutes = 10, refreshLeewaySeconds = 60, grantDays = null,
   registration = true, registrationsPerHour = 20, maxClients = 500, clientMetadataHosts = ['claude.ai'],
   table = 'oauth', tokenPrefix = 'kk', trustProxy = false, fetchImpl = globalThis.fetch, now = Date.now,
 } = {}) {
@@ -137,6 +137,7 @@ export function createOAuth(db, {
   if (!String(resourcePath).startsWith('/')) throw new Error('resourcePath starts with "/".');
   if (!scopes || !Object.keys(scopes).length) throw new Error('Give at least one scope: scopes: { mcp: "Use the tools" }.');
   for (const s of Object.keys(scopes)) if (!/^[\x21\x23-\x5B\x5D-\x7E]+$/.test(s)) throw new Error(`Not a scope name: ${s}`);
+  if (grantDays !== null && !(Number(grantDays) > 0)) throw new Error('grantDays is a number of days above 0, or null for no longest age.');
 
   const ISSUER = iss.origin;
   const RESOURCE = canonicalResource(ISSUER + resourcePath);
@@ -346,7 +347,9 @@ export function createOAuth(db, {
       try { resource = canonicalResource(g('resource')); } catch { return back('invalid_target', 'The resource is not a URL.'); }
       if (resource !== RESOURCE) return back('invalid_target', `This server gives tokens for ${RESOURCE} only.`);
     }
-    const asked = String(g('scope') || '').split(/\s+/).filter((s) => SCOPES.includes(s));
+    // names we don't know are left out; when there is nothing else, the client wants something we don't have
+    const named = String(g('scope') || '').split(/\s+/).filter(Boolean), asked = named.filter((s) => SCOPES.includes(s));
+    if (named.length && !asked.length) return back('invalid_scope', `The scopes here are ${SCOPES.join(', ')}.`);
     const p = {
       client: { id: client.id, name: client.name, kind: client.kind, host: client.host }, redirectUri, state, challenge, resource,
       scopes: asked.length ? [...new Set(asked)] : SCOPES, until: now() + requestMinutes * 60e3,
@@ -396,15 +399,19 @@ export function createOAuth(db, {
 
   // --- tokens --------------------------------------------------------------------------------------------------
 
+  /** When a grant ends however often it is refreshed (grantDays), in ms. */
+  const grantEnds = (grant) => (grantDays === null ? Infinity : Date.parse(grant.created_at) + grantDays * 864e5);
+
   let pruned = 0;
   function issuePair(grant) {
     if (now() - pruned > 10 * 60e3) { pruned = now(); st.tokensExpired.run(iso()); }
     const access = P.at + rand(), refresh = P.rt + rand();
-    st.tokenInsert.run(sha(access), 'access', grant.id, grant.client_id, iso(now() + accessMinutes * 60e3), iso(), null);
+    const accessMs = Math.min(accessMinutes * 60e3, grantEnds(grant) - now());
+    st.tokenInsert.run(sha(access), 'access', grant.id, grant.client_id, iso(now() + accessMs), iso(), null);
     st.tokenInsert.run(sha(refresh), 'refresh', grant.id, grant.client_id, iso(now() + refreshDays * 864e5), iso(), null);
     st.grantTouch.run(iso(), grant.id);
     st.clientTouch.run(iso(), grant.client_id);
-    return { access_token: access, token_type: 'Bearer', expires_in: accessMinutes * 60, refresh_token: refresh, scope: grant.scope };
+    return { access_token: access, token_type: 'Bearer', expires_in: Math.floor(accessMs / 1000), refresh_token: refresh, scope: grant.scope };
   }
 
   function endGrant(id) {
@@ -444,6 +451,7 @@ export function createOAuth(db, {
       const row = typeof m.refresh_token === 'string' ? st.tokenByHash.get(sha(m.refresh_token), 'refresh') : null;
       const grant = row && st.grantById.get(row.grant_id);
       if (!live(row) || !grant || grant.revoked_at || row.client_id !== client.id) throw new OAuthError('invalid_grant', 'The refresh token is unknown, expired or revoked.');
+      if (grantEnds(grant) <= now()) { endGrant(grant.id); throw new OAuthError('invalid_grant', 'This access has reached its longest age: sign in again.'); }
       if (m.scope) {
         const have = grant.scope.split(' ');
         if (String(m.scope).split(/\s+/).some((s) => s && !have.includes(s))) throw new OAuthError('invalid_scope', 'A refresh can\'t add scopes.');
@@ -476,9 +484,10 @@ export function createOAuth(db, {
 
   /**
    * Who a request's Bearer token is for, or null: { grantId, subject, scopes, client: { id, name }, label,
-   * expiresAt }. With scope, the token must have it. Tokens in the query string are never read.
+   * expiresAt }. With scope, the token must have it (one that is undefined, none has). Tokens in the query string are
+   * never read.
    */
-  function verify(req, { scope } = {}) {
+  function verify(req, options = {}) {
     const m = /^Bearer\s+(\S+)\s*$/i.exec(String(req.headers?.authorization || ''));
     if (!m || !m[1].startsWith(P.at) || m[1].length > 200) return null;
     const row = st.tokenByHash.get(sha(m[1]), 'access');
@@ -486,7 +495,7 @@ export function createOAuth(db, {
     const grant = st.grantById.get(row.grant_id);
     if (!grant || grant.revoked_at || grant.resource !== RESOURCE) return null;
     const sc = grant.scope.split(' ');
-    if (scope && !sc.includes(scope)) return null;
+    if ('scope' in options && !sc.includes(options.scope)) return null;
     if (!grant.last_used_at || now() - Date.parse(grant.last_used_at) > 60e3) st.grantTouch.run(iso(), grant.id);
     return { grantId: grant.id, subject: grant.subject, scopes: sc, client: { id: grant.client_id, name: grant.client_name }, label: grant.label, expiresAt: row.expires_at };
   }

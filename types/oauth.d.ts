@@ -59,7 +59,7 @@ export interface OAuth {
   approve(id: string, grant: { subject: string; scopes?: string[] | string; label?: string | null }): { redirect: string };
   /** Declined: back to the client with access_denied. */
   deny(id: string): { redirect: string };
-  /** The caller of a request with a Bearer token, or null. */
+  /** The caller of a request with a Bearer token, or null. A scope that is given but undefined, no token has. */
   verify(req: IncomingMessage, options?: { scope?: string }): OAuthCaller | null;
   /** The 401 that makes a client sign in. */
   challenge(res: ServerResponse, options?: { error?: string; description?: string; scope?: string }): true;
@@ -91,6 +91,8 @@ export function createOAuth(db: SqliteDatabase, options: {
   /** 5 */ codeMinutes?: number;
   /** 10: how long a sign-in may wait for Allow */ requestMinutes?: number;
   /** 60: a refresh token used again within this gets a new pair; later, the grant ends */ refreshLeewaySeconds?: number;
+  /** The longest a grant lasts from Allow, however often it is refreshed: then the client signs in again. null (the default): no end. */
+  grantDays?: number | null;
   /** Dynamic client registration (true). */
   registration?: boolean;
   /** 20 per address (an IPv6 one as its /64) */ registrationsPerHour?: number;
