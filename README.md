@@ -340,32 +340,25 @@ Every app with a sign-in moves to keeperkit.
 Tallykeeper and Panelkeeper were reviewed before anything is built for them (December 2026). keeperkit only takes on
 what any app would want; where an app's choice was a workaround for something else, the app changes instead.
 
-1. **Shelfkeeper** started on it, and is on 0.3.1 (shelfkeeper#6).
+1. **Shelfkeeper** started on it, and is on 0.6.0 (shelfkeeper#6, #17: the cap on password checks, by address).
 2. **Feedbackkeeper** is on 0.3.0 (feedbackkeeper#22): the password check, sessions, the limiter (`limitKey`) and `requestRefusal()`. It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
-3. **Familykeeper** is on 0.5.2: sign-in (familykeeper#64, #67) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`.
+3. **Familykeeper** is on 0.6.0: sign-in (familykeeper#64, #67, and the cap on password checks in #76) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`.
 4. **Tallykeeper** is on 0.7.0 (tallykeeper#15): `createUsers` with stored sessions (`__Host-tk_session`,
    `SameSite=Strict`), passkeys and the cap on password checks; its API tokens, share links and live feeds are kinds of
    `createTokens`. Its migration 17 kept users, passwords, passkeys (with their `tk-user-<id>` handles) and token
    hashes; everyone signed in once more. The first admin comes from `ensureAdmin` (a setup code in the log), not
    `TK_ADMIN_PASSWORD_HASH`. Removing a site revokes its links, since SQLite can give its id to a new one. The visitor
    hash still reads the address its own way; only the login limit uses `limitKey`.
-5. **Panelkeeper.** One admin, from `PK_ADMIN_PASSWORD_HASH`, with sessions in memory (Decision 6).
-   - **argon2id: Panelkeeper changes, keeperkit stays on scrypt.** scrypt is as sound a choice; argon2 needs Node 24
-     where keeperkit supports 22; and a second scheme would be for one stored hash. The admin makes a new hash with
-     `keeperkit password` once and puts it in `PK_ADMIN_PASSWORD_HASH`.
-   - **Device secrets: Panelkeeper changes them to SHA-256.** They are 32 random bytes, and Decision 30 already says a
-     SHA-256 is as hard to guess, so argon2 there buys nothing and costs the hour-long cache of known secrets and the
-     queue of 4 checks. They stay Panelkeeper's, stored as `createTokens` stores its tokens. An argon2 hash still stored is checked
-     once more and replaced at the device's next connect; later releases drop the old path.
-   - **Logins take turns (Decision 25): the shared cap above.** With scrypt one check at a time is no longer needed;
-     the cap keeps its point, that many guesses at once can't use up the memory, and its short queue with 2 per
-     address, so one address can't fill it and keep the admin out.
-   - **Panelkeeper changes:** the login check becomes keeperkit's (`checkPassword`, the limiter, the cap), its sessions
-     `createStoredSessions({ onEnd })` without a db, so signing out closes that session's streams (by `session.id`)
-     and a restart still signs the admin out, and `PK_TRUST_PROXY` becomes `trustProxy` (Decision 34 matches it).
-     Its API tokens and enrollment tokens (`consume`) become kinds of `createTokens`, and cookie requests go through
-     `checkRequest(request.raw, { requireOrigin: true, trustProxy })`. Device secrets (now SHA-256), the maintenance PIN
-     and RTSP tickets stay its own.
+5. **Panelkeeper** is on 0.8.0 (panelkeeper#76, its Decision 39). One admin, from `PK_ADMIN_PASSWORD_HASH`, now a
+   scrypt hash from `hash-password` (the same as `keeperkit password`); an argon2id one still works, with a warning at
+   start, until a later release. The login is `checkPassword`, the limiter (`limitKey` with `PK_TRUST_PROXY`) and the
+   cap, which replaced its logins taking turns (Decision 25). Sessions are `createStoredSessions({ onEnd })` without a
+   db: a restart signs the admin out, and a session's end closes its streams. Changes need the `Origin` of
+   `PK_PUBLIC_URL` or `checkRequest(request.raw, { requireOrigin: true, trustProxy })`. API tokens and enrollment tokens
+   are kinds of `createTokens` (`enroll` with the platform as its scope); its migration 4 copied both tables by their
+   hashes, so Homey's tokens and open setup codes kept working. Device secrets stay its own, now kept as their SHA-256
+   (Decision 30): an argon2 one is checked once more, through a `createCheckQueue`, and replaced at the next connect.
+   The maintenance PIN and RTSP tickets stay its own too.
 6. **New apps** start on it.
 7. **Widgetkeeper** stays as it is: it's a Homey app, with sessions in the URL and secrets in Homey's settings.
 
