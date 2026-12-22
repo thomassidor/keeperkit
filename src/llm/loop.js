@@ -13,8 +13,9 @@
 //     shouldStop: ({ costUsd, turn }) => (costUsd > 3 ? 'the task budget is used up' : null),
 //     onTurn: ({ messages, usage, costUsd }) => save(messages),
 //   })
-//   r.outcome: finished | done (answered without a tool call) | stopped | refused | cut_off | max_turns | error
-import { addUsage, costByModel } from './cost.js';
+//   r.outcome: finished | done (answered without a tool call) | stopped (shouldStop, or the signal) | refused |
+//   cut_off (max_tokens, or a full context window) | max_turns | error; r.turns: the answers the model gave
+import { addUsage, billedAttempts, costByModel } from './cost.js';
 import { defaultClient, apiError, FALLBACK_BETA } from './backends/api.js';
 import { DEFAULT_MODEL, hasFallback, resolveModel } from './models.js';
 
@@ -50,7 +51,7 @@ export async function runToolLoop({
   const apiTools = [...tools.map(({ run: _run, ...t }) => t), ...serverTools];
   const options = loopOptions(model, { effort, tokenBudget, contextClearing, fallback });
   const usage = {}, byModel = {};
-  let outcome = null, error = null, lastText = '', turn = 0;
+  let outcome = null, error = null, lastText = '', turn = 0, answers = 0;
   const costUsd = () => costByModel(byModel);
 
   try {
@@ -67,12 +68,18 @@ export async function runToolLoop({
       let response;
       try {
         response = await client.beta.messages.stream({ model, max_tokens: maxTokens, ...(system ? { system } : {}), tools: apiTools, messages: msgs, ...options, ...request }, { signal }).finalMessage();
+      } catch (e) {
+        if (signal?.aborted) { outcome = 'stopped'; error = 'stopped'; break; }
+        throw apiError(e);
       } finally {
         // one breakpoint at a time: the next request puts it on its own newest block
         if (cache) for (const m of msgs) if (Array.isArray(m.content)) for (const b of m.content) delete b.cache_control;
       }
-      addUsage(usage, response.usage);
-      addUsage(byModel[response.model || model] ||= {}, response.usage);
+      answers++;
+      for (const a of billedAttempts(response, model)) {
+        addUsage(usage, a.usage, a.model);
+        addUsage(byModel[a.model] ||= {}, a.usage, a.model);
+      }
       for (const e of response.context_management?.applied_edits || []) usage.cleared_input_tokens = (usage.cleared_input_tokens || 0) + (e.cleared_input_tokens || 0);
       msgs.push({ role: 'assistant', content: response.content });
       lastText = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim() || lastText;
@@ -82,6 +89,7 @@ export async function runToolLoop({
       if (response.stop_reason === 'pause_turn') continue;
       const calls = response.content.filter((b) => b.type === 'tool_use');
       if (response.stop_reason === 'max_tokens') { outcome = 'cut_off'; error = 'a reply was cut off (max_tokens)'; break; }
+      if (response.stop_reason === 'model_context_window_exceeded') { outcome = 'cut_off'; error = 'a reply was cut off (the context window is full)'; break; }
       if (!calls.length) { outcome = 'done'; break; }
 
       const results = [];
@@ -105,7 +113,7 @@ export async function runToolLoop({
     if (!outcome) outcome = 'max_turns';
   } catch (e) {
     outcome = 'error';
-    error = apiError(e).message;
+    error = e?.message || String(e);   // the API's (apiError), or one of the app's own functions'
   }
-  return { outcome, error, messages: msgs, usage, byModel, costUsd: costUsd(), lastText, turns: turn };
+  return { outcome, error, messages: msgs, usage, byModel, costUsd: costUsd(), lastText, turns: answers };
 }

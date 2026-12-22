@@ -32,11 +32,13 @@ function toResult(r) {
   return out;
 }
 
-function readBody(req, limit) {
-  if (req.body !== undefined) {
-    const b = req.body;
+function readBody(req, limit, given) {
+  const b = given !== undefined ? given : req.body;
+  if (b !== undefined) {
     return Promise.resolve(Buffer.isBuffer(b) || typeof b === 'string' ? String(b) : JSON.stringify(b));
   }
+  // read by someone else already (a framework's body parser): waiting for it would never end
+  if (req.readableEnded) return Promise.reject(Object.assign(new Error('The body was read already: give it to handle() as { body }.'), { status: 500 }));
   const tooLarge = () => Object.assign(new Error('The request is too large.'), { status: 413 });
   if (Number(req.headers?.['content-length']) > limit) return Promise.reject(tooLarge());
   return new Promise((resolve, reject) => {
@@ -45,10 +47,11 @@ function readBody(req, limit) {
     req.on('data', (c) => {
       size += c.length;
       if (size <= limit) chunks.push(c);
-      else if (size > 4 * limit) req.destroy();
+      else if (size > 4 * limit) { reject(tooLarge()); req.destroy(); }
     });
     req.on('end', () => (size > limit ? reject(tooLarge()) : resolve(Buffer.concat(chunks).toString('utf8'))));
     req.on('error', reject);
+    req.on('close', () => reject(new Error('The request broke off.')));   // after an end it changes nothing
   });
 }
 
@@ -113,11 +116,12 @@ export function createMcp({ name, version = '0.0.0', title, instructions, tools 
   };
 
   /**
-   * Streamable HTTP on a plain Node request (with Fastify, request.raw; a body parsed already is used as it is).
+   * Streamable HTTP on a plain Node request (with Fastify, request.raw and { body: request.body }, as
+   * Fastify has read the body by then; one on req.body is found by itself).
    * POST only: GET and DELETE answer 405, as a server without sessions or a stream may. An Origin that isn't this
    * host or one of `origins` is refused (403), against DNS rebinding.
    */
-  async function handle(req, res, { ctx = {} } = {}) {
+  async function handle(req, res, { ctx = {}, body } = {}) {
     const origin = req.headers?.origin;
     if (origin) {
       let ok = false;
@@ -128,7 +132,8 @@ export function createMcp({ name, version = '0.0.0', title, instructions, tools 
     const pv = req.headers?.['mcp-protocol-version'];
     if (pv && !MCP_VERSIONS.includes(String(pv))) return sendJson(res, 400, rpcError(null, -32600, `Unsupported MCP-Protocol-Version: ${pv}`));
     let msg;
-    try { msg = JSON.parse(await readBody(req, maxBodyBytes)); } catch (e) {
+    try { msg = JSON.parse(await readBody(req, maxBodyBytes, body)); } catch (e) {
+      if (e.status === 500) onError?.(e, { ctx });
       return sendJson(res, e.status || 400, rpcError(null, e.status ? -32600 : -32700, e.status ? e.message : 'Parse error'));
     }
     const c = { ...ctx, protocolVersion: pv ? String(pv) : msg?.method === 'initialize' ? msg.params?.protocolVersion : '2025-03-26' };

@@ -15,11 +15,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.5.1.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.9.0.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.5.1` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.9.0` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -48,12 +48,12 @@ const { data, usage, costUsd } = await llm.ask({
 | `command` | a command of yours: prompt on stdin, JSON on stdout; `KEEPERKIT_SCHEMA`, `KEEPERKIT_MODEL`, `KEEPERKIT_IMAGES` in its environment | in the prompt, checked here | as files |
 | `fake` | canned answers (`answer`: a value, a list, or a function) for tests and demos | checked here | yes |
 
-- **Options:** `model` and `effort` for every backend.
+- **Options:** `model` for every backend, and `effort` for `api`, `claude-code` and `codex` (Gemini CLI has no setting for it).
   - `api`: `client` (an `Anthropic` client of your own: a key, `maxRetries`, a proxy), `maxTokens` (32000) and `fallback` (on: the server-side fallback on models that have one).
   - CLIs: `command`, `configDir` (a login of its own: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`; keys in the environment are then left out), `timeoutSeconds` (600) and `name` (for temp folders).
   - `command`: also `args`, plus `schemaEnv`, `modelEnv` and `imagesEnv` to rename its environment variables.
-- **Answers:** every answer with a schema is checked against it. One that doesn't fit is asked for once more, with what was wrong (`retries`). `ask()` resolves `{ data, text, model, usage, costUsd, tries }`. Without a schema, `data` is null and `text` holds the answer.
-- **Errors** are `LlmError` with a `code`: `not_installed`, `not_signed_in`, `refused`, `cut_off`, `bad_answer`, `timeout` or `failed`.
+- **Answers:** every answer with a schema is checked against it (types, enums, constants, number bounds, required and extra properties, `anyOf`, `$ref`; not lengths, patterns or formats). One that doesn't fit, or holds no JSON, is asked for once more, with what was wrong (`retries`). `ask()` resolves `{ data, text, model, usage, costUsd, tries }`. Without a schema, `data` is null and `text` holds the answer.
+- **Errors** are `LlmError` with a `code`: `not_installed`, `not_signed_in`, `refused`, `cut_off`, `bad_answer`, `timeout` or `failed`, and `costUsd` when the call cost something.
 - **`llm.status()`** says who the backend is signed in as (`{ loggedIn, who }`), for a settings page, and `llm.signInHint()` says how to sign in.
 - **On the API**, a call is one streamed request with adaptive thinking, the effort given, and the answer held to the schema through `output_config.format`, not forced tool use, which current models refuse. The schema goes through the SDK's own `transformJSONSchema` first, so one from zod (`z.toJSONSchema`) works: what the API can't hold to, like a number's bounds, goes into the description. The SDK retries 429s and 5xx itself (`maxRetries`, 2 by default). Pass a `client` for more retries.
 
@@ -82,7 +82,7 @@ const r = await runToolLoop({
 
 ### Models and costs
 
-`MODELS` lists each model's id, short name, price and whether it has a fallback. `resolveModel('opus')` gives `claude-opus-5-5`, and `aliasOf()` goes the other way. `costOf(usage, model)` gives USD at list prices (an unknown model costs as Opus), and `addUsage()` and `costByModel()` sum usage. When a model comes or goes, update `src/llm/models.js` and release.
+`MODELS` lists each model's id, short name, price and whether it has a fallback. `resolveModel('opus')` gives `claude-opus-5-5`, and `aliasOf()` goes the other way. `costOf(usage, model)` gives USD at list prices for one request (an unknown model costs as Opus). `addUsage()` sums usage and `costByModel()` prices the sums: use it for more than one request, since Haiku costs more for a prompt over 100,000 tokens. With the server-side fallback, a model that declined is counted too when it's billed. When a model comes or goes, update `src/llm/models.js` and release.
 
 ## `keeperkit/auth`
 
@@ -230,7 +230,7 @@ const setup = await users.ensureAdmin({ login: process.env.ADMIN_LOGIN || 'admin
 if (setup) console.log(`First sign-in: ${setup.setupCode} (until ${setup.expiresAt}). Use it on the sign-in page to choose the admin's password.`);
 ```
 
-While no admin has a password, every start gives a new code (the last one shown is the one that works); once one
+While no admin has a password, every start gives a new code (the last one shown is the one that works, and a session from an earlier one ends); once one
 has, `ensureAdmin` returns null. Someone added later gets one the same way, to hand over:
 `await users.add({ name, login, setup: true })` or `users.issueSetupCode(id)` (a forgotten password). A code lasts
 24 hours (`setupHours`).
@@ -247,7 +247,8 @@ What the app does with it:
    again with `res.setHeader('Set-Cookie', users.cookieFor(req, me))`. The code stops working, and so does the setup
    session.
 
-With Fastify, pass `request.raw` where a Node request is wanted.
+With Fastify, pass `request.raw` where a Node request is wanted. `mcp.handle` and `oauth.handle` also need the body
+Fastify has read: `mcp.handle(request.raw, reply.raw, { ctx, body: request.body })`, after `reply.hijack()`.
 
 ## `keeperkit/mcp` and `keeperkit/oauth`
 
@@ -304,21 +305,23 @@ redirect(res, to);
   - **Discovery:** a 401 with `WWW-Authenticate: Bearer resource_metadata=…` (`challenge`, `unauthorized`), the
     protected resource metadata at `/.well-known/oauth-protected-resource` (and `…/mcp`), and the authorization server
     metadata at `/.well-known/oauth-authorization-server`.
-  - **Clients:** Claude registers itself (`/oauth/register`, at most `registrationsPerHour` per address, 20), or uses
+  - **Clients:** Claude registers itself (`/oauth/register`, at most `registrationsPerHour` per address, 20: behind a proxy, set `trustProxy`, or everyone
+    shares one address), or uses
     a client id that is the URL of its metadata document (CIMD). Those are fetched only from `clientMetadataHosts`
-    (`['claude.ai']`; `'*'` for any, `[]` for none). Redirects go to https, or to http on localhost on any port (Claude
+    (`['claude.ai']`; `'*'` for any public name, `[]` for none). Redirects go to https, or to http on localhost on any port (Claude
     Code), with localhost and 127.0.0.1 counted the same.
   - **Sign-in:** `GET /oauth/authorize` checks the client, the redirect, PKCE (S256 only) and the `resource`, then
     calls `onAuthorize` with the request. An unknown client or redirect gets an error page, never a redirect. The app
     answers with `approve(id, { subject, scopes, label })` or `deny(id)`, and sends the browser to the redirect it
-    gets. A request waits 10 minutes (`requestMinutes`) and is answered once.
+    gets. A request waits 10 minutes (`requestMinutes`) and is answered once. Its `id` holds the request itself, signed, so
+    it is long (often 700 characters): a form field, not a column.
   - **Tokens:** `/oauth/token` takes form or JSON bodies, with public clients (PKCE alone) and secrets by Basic or
     in the body. Access tokens last an hour (`accessMinutes`). Refresh tokens last 30 days from each use
     (`refreshDays`) and rotate. A used refresh token sent again within a minute gets a new pair (a retry); later, it
     ends the whole grant. So does a code used twice. `/oauth/revoke` ends a grant by its refresh token.
   - **Grants:** each Allow is a grant, with the client's name, its redirect host, the subject and `label`.
     `grants({ subject })` lists them for a "connected apps" page; `revokeGrant(id)` and `revokeAll(subject)` end them
-    at once. A user turned off or a new password should call `revokeAll`.
+    at once (`revokeAll` also the codes not exchanged yet). A user turned off or a new password should call `revokeAll`.
   - **The tables** are `oauth_clients`, `oauth_grants` and `oauth_tokens` (`table`), created if missing. Tokens are
     random and kept as SHA-256 only.
 - **Claude's side:** the connector's URL is the MCP endpoint (`https://tally.example.com/mcp`). claude.ai connects

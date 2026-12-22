@@ -75,7 +75,7 @@ export function createTokens(db, { kinds, table = 'tokens', touchEveryMs = 60e3,
     };
   }
   const kindOf = (kind) => {
-    if (!kinds[kind]) throw httpError(400, 'bad_kind', `The kind must be ${Object.keys(kinds).join(', ')}.`, { kinds: Object.keys(kinds) });
+    if (!Object.hasOwn(kinds, kind)) throw httpError(400, 'bad_kind', `The kind must be ${Object.keys(kinds).join(', ')}.`, { kinds: Object.keys(kinds) });
     return kinds[kind];
   };
 

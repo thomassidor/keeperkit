@@ -85,10 +85,12 @@ export interface User {
   /** Every column but the secret ones, the app's own columns too. */
   row: Record<string, unknown>;
 }
-/** Thrown for bad input, with an HTTP status (400, 404, 409) and a code to word an app's own message by. */
+/** Thrown for bad input, with an HTTP status (400, 404, 409, 503) and a code to word an app's own message by. */
 export interface UserError extends Error {
   status: number;
-  code: 'no_user' | 'name_missing' | 'name_too_long' | 'bad_role' | 'bad_login' | 'login_taken' | 'login_missing' | 'password_too_short' | 'setup_expired';
+  code: 'no_user' | 'name_missing' | 'name_too_long' | 'bad_role' | 'bad_login' | 'login_taken' | 'login_missing' | 'password_too_short' | 'setup_expired'
+    /** 503: too many sign-ins at once */ | 'busy'
+    | 'passkey_expired' | 'passkey_failed' | 'passkey_taken';
   /** password_too_short: the shortest allowed. */
   min?: number;
   /** name_too_long: the longest allowed. */

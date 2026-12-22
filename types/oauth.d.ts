@@ -52,7 +52,7 @@ export interface OAuth {
   scopes: string[];
   resourceMetadataUrl: string;
   /** Answers the metadata and /oauth/* requests (not the consent form's POST): true when it did. */
-  handle(req: IncomingMessage & { body?: unknown }, res: ServerResponse): Promise<boolean>;
+  handle(req: IncomingMessage & { body?: unknown }, res: ServerResponse, options?: { /** when a framework has read it already (Fastify's request.body) */ body?: unknown }): Promise<boolean>;
   /** A waiting request by id, or null. */
   request(id: string): AuthorizationRequest | null;
   /** Allowed: where the browser goes next, with the code. */
@@ -69,7 +69,7 @@ export interface OAuth {
   insufficientScope(res: ServerResponse, scope: string): true;
   grants(options?: { subject?: string; includeRevoked?: boolean }): OAuthGrant[];
   revokeGrant(id: number): OAuthGrant;
-  /** How many ended. */
+  /** Every grant of a subject, and codes not exchanged yet. How many grants ended. */
   revokeAll(subject: string): number;
   metadata: { resource(): Record<string, unknown>; server(): Record<string, unknown> };
 }
@@ -93,9 +93,9 @@ export function createOAuth(db: SqliteDatabase, options: {
   /** 60: a refresh token used again within this gets a new pair; later, the grant ends */ refreshLeewaySeconds?: number;
   /** Dynamic client registration (true). */
   registration?: boolean;
-  /** 20 per address */ registrationsPerHour?: number;
+  /** 20 per address (an IPv6 one as its /64) */ registrationsPerHour?: number;
   /** 500 */ maxClients?: number;
-  /** Hosts whose client metadata documents (CIMD) are fetched: ['claude.ai'], '*' for any, [] for none. */
+  /** Hosts whose client metadata documents (CIMD) are fetched: ['claude.ai'], '*' for any public name, [] for none. */
   clientMetadataHosts?: string[] | '*';
   /** 'oauth': the tables are oauth_clients, oauth_grants, oauth_tokens. */
   table?: string;
