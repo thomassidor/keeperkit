@@ -341,7 +341,7 @@ Tallykeeper and Panelkeeper were reviewed before anything is built for them (Dec
 what any app would want; where an app's choice was a workaround for something else, the app changes instead.
 
 1. **Shelfkeeper** started on it, and is on 0.6.0 (shelfkeeper#6, #17: the cap on password checks, by address).
-2. **Feedbackkeeper** is on 0.3.0 (feedbackkeeper#22): the password check, sessions, the limiter (`limitKey`) and `requestRefusal()`. It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
+2. **Feedbackkeeper** is on 0.8.0 (feedbackkeeper#22, #23): the password check, sessions, the limiter (`limitKey`), the cap on password checks and `requestRefusal()`. It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
 3. **Familykeeper** is on 0.6.0: sign-in (familykeeper#64, #67, and the cap on password checks in #76) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`.
 4. **Tallykeeper** is on 0.7.0 (tallykeeper#15): `createUsers` with stored sessions (`__Host-tk_session`,
    `SameSite=Strict`), passkeys and the cap on password checks; its API tokens, share links and live feeds are kinds of
