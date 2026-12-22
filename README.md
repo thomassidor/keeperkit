@@ -15,11 +15,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.9.0.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.10.0.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.9.0` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.10.0` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -150,6 +150,58 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - `createLimiter` for the wait after wrong tries at something else than signing in.
   - `createCheckQueue` for the cap on password checks.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
+
+### Moving an app to 0.10.0
+
+An app keeps working as it is, but gets the limit by account only by changing its sign-in route.
+
+**1. The sign-in route.** Before, with `createLimiter`:
+
+```js
+const ip = limitKey(req, { trustProxy });
+const wait = limiter.wait(ip);
+if (wait) return send(429, { 'Retry-After': Math.ceil(wait / 1000) });
+const who = await users.signInWithPassword(login, password, { key: ip });
+if (!who) { limiter.fail(ip); return send(401); }
+limiter.ok(ip);
+res.setHeader('Set-Cookie', users.cookieFor(req, who));
+```
+
+Now, with one `createSignInLimit` made at start-up:
+
+```js
+const signIns = createSignInLimit({ secret, trustProxy, cookieName: 'app_known' });
+
+const { who, wait, cookies } = await signIns.run(req, login, (key) => users.signInWithPassword(login, password, { key }));
+if (wait) return send(429, { 'Retry-After': Math.ceil(wait / 1000) });
+if (!who) return send(401);
+res.setHeader('Set-Cookie', [users.cookieFor(req, who), ...cookies]);
+```
+
+- `limiter.wait`, `fail` and `ok` go from the route. `busy` (503) is still thrown, and is caught as before.
+- A sign-in with a personal or setup code goes through the same `signIns`, with `null` for the login.
+- An app with one shared password passes a fixed login (`'admin'`), and a function that gives `true` for a right password.
+- After a passkey sign-in, send `signIns.remember(req, who.login)` along with the session's cookie.
+
+**2. The extra cookie** makes the browser known to the account, so strangers' guesses don't hold its owner up.
+
+- `cookies` is an array with one Set-Cookie value, or none (a wrong try, or a user without a login name). Send it as a
+  header of its own beside the session's, never joined to it with a comma.
+- It is HttpOnly, lasts a year and is signed with `secret`. It holds no login name and signs nobody in. Leave it when
+  someone signs out.
+- `cookieName` is `known_browser` unless the app names it. `sameSite` (`Lax`) and `secure` work as for the session's
+  cookie: a `__Host-` name needs `secure: true`.
+
+**3. Password hashes** take more work: scrypt with p=3, where p was 1.
+
+- **Time:** a check takes three times as long, about 0.5 s on a small NAS (Celeron J4125), was 0.18. With the queue full, a
+  sign-in there can take about 5 s, so a time limit on the sign-in request, in the app or its proxy, should be 10 s or more.
+- **Memory:** the same as before, 32 MiB a check and 64 MiB for the two that run at once. A container's limit needs no change.
+- **Hashes in the users table** keep working, and each is made again at that person's next right sign-in.
+- **A hash in the app's config** keeps working too, but stays as weak as it was: make a new one with
+  `npx keeperkit password` and put it in the config.
+- **The app's tests:** one that expects `scrypt:32768:8:1:` changes to `scrypt:32768:8:3:`, and those that make many
+  hashes take longer.
 
 ### Passkeys
 
