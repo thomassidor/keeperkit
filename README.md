@@ -133,7 +133,8 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - **A name nobody has** gets the same answers as one that exists.
   - **Codes** (personal and setup codes) name no account, so pass `null` for the login: only the address counts, and a right code forgets no wrong tries. They are too long to guess (59 bits).
   - **An app without login names** passes a fixed one (`'admin'`). One that checks the password itself gives the user or `true` from the function.
-- **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use doesn't end on a fixed date.
+- **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use lasts longer, up to a year from sign-in (`maxDays`; `null` for no longest age). Then the person signs in
+  again, so a stolen cookie doesn't work forever either.
 - **The secret** signs the cookies and the code lookups. `loadSecret(file)` reads it, or makes it the first time (mode 0600). A broken file is an error, never replaced: a new secret signs everyone out and makes every personal code stop working.
 - **familykeeper's** users, codes and session cookies carry over unchanged with the same secret and cookie name. The tests show it.
 - **Behind a proxy**, `trustProxy` says which one to believe (X-Forwarded-For, -Proto and -Host):
@@ -143,10 +144,16 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - A list of addresses, CIDRs, `loopback` and `private`, as an array or a comma-separated string (`'loopback,10.0.0.0/8'`, from the environment): the headers count only from those. `private` is 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, ::1 and fc00::/7, not Tailscale's 100.64.0.0/10 or link-local addresses.
 
   The caller is the address the nearest untrusted hop wrote, never the first X-Forwarded-For entry, which the caller writes themselves. `requestRefusal()` gives `{ code, message }` where `checkRequest()` gives the message (`cross_site`, `bad_origin`, `unknown_host`, `no_origin`). `requireOrigin: true` also refuses a change without an Origin header.
+- **`checkRequest` lets every GET through**, but for a WebSocket. What that leaves to the app:
+  - A GET must change nothing: a link on any website can make a signed-in browser send one.
+  - A WebSocket doesn't come through the app's request handler. Call `checkRequest(req, { trustProxy })` in the server's
+    `upgrade` handler too, before the session counts: any page may open one here, with the browser's cookies.
 - **The pieces** work on their own too:
   - `hashPassword` and `checkPassword`: scrypt (N=2^15, r=8, p=3, as OWASP advises), written `scrypt:N:r:p:salt:key`. Older hashes, weaker ones and those in base64 or with `$` still read, and `needsRehash` flags weak ones. `createUsers` makes those again at the next right sign-in; one in an app's config stays until someone makes a new one.
   - `makeCode` and `normalizeCode` for personal codes.
-  - `createSessions` for signed cookies with a version and no server state.
+  - `createSessions` for signed cookies with a version and no server state. An app that renews them itself sets the
+    longest age itself too: `issue(req, { …, start })` with when the session began, which `read()` gives back as `start`
+    (null in a cookie never renewed, which began `days` before it `expires`).
   - `createLimiter` for the wait after wrong tries at something else than signing in.
   - `createCheckQueue` for the cap on password checks.
 - **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
@@ -214,15 +221,19 @@ const origin = 'https://stats.example';   // the site's own address, never a hea
 res.json(users.registrationOptions(me.id, { origin }));            // → navigator.credentials.create({ publicKey })
 users.register(me.id, body, { origin, name: 'Laptop' });           // passkey_expired, passkey_failed, passkey_taken
 
-// signing in: POST /login/passkey/options (rate-limit it per address), then POST /login/passkey
+// signing in: POST /login/passkey/options, then POST /login/passkey
 res.json(users.signInOptions({ origin }));                         // → navigator.credentials.get({ publicKey })
 const who = users.signIn(body, { origin });                        // the user, or null; then cookieFor(req, who)
 res.setHeader('Set-Cookie', [users.cookieFor(req, who), ...signIns.remember(req, who.login)]);   // known for a password too
 ```
 
-- **The checks** are WebAuthn's without attestation: ES256, EdDSA and RS256 keys, the origin and site, user verification, the challenge (used once, 5 minutes, kept in memory) and a sign counter that may not go back. `node:crypto` only.
+- **The checks** are WebAuthn's without attestation: ES256, EdDSA and RS256 keys, the origin and site, user verification, the challenge (it signs in once, within 5 minutes; a restart ends it) and a sign counter that may not go back. `node:crypto` only.
 - **A passkey can't be guessed**, so it needs no limit per account, and guesses at someone's password don't hold up their passkey: keep it out of `signIns.run`.
 - **A passkey signs in only a user who is still on.** Turning a user off, or `signOutEverywhere`, ends their sessions as before; removing a passkey (`removePasskey`) stops it signing in. Adding or removing one ends no session.
+- **A new password leaves the passkeys working**, as someone who forgot theirs would want. After a stolen session or
+  password it shouldn't: the thief may have added one. So where a new password is chosen, show the user's passkeys, or
+  offer to remove them: `users.setPassword(id, password, { removePasskeys: true })`. API tokens (`createTokens`) stay
+  too, and are the app's to revoke. It also helps to ask for the password before a passkey is added.
 - **Each user has one random user handle** for all their passkeys, never their id or name, which the authenticator keeps.
 - `listPasskeys(userId)` and `renamePasskey()` are for the account page. The table is `passkeys` (`passkeys: { table }`); Tallykeeper's carries over, with `user_handle` set to the handles its passkeys were made with.
 
@@ -240,13 +251,14 @@ const users = createUsers(db, { secret, sessions, … });   // the same sign-in 
 const me = users.fromRequest(req);           // me.session: { id, csrf, expiresAt }
 sessions.csrfMatches(me.session, body._csrf);
 res.setHeader('Set-Cookie', users.clearCookie(req));     // signs out this browser only
-sessions.list(`u${me.id}`);                  // where they're signed in; sessions.end(id) ends one
+sessions.list(`u${me.id}`);                  // where they're signed in, without CSRF tokens; sessions.end(id) ends one
 ```
 
 - **The cookie** holds a random token; the server keeps its SHA-256 (the session's `id`), the subject, the user's
   session version, a CSRF token, when it was made, last seen and ends, and the browser's User-Agent.
 - **With `createUsers`**, a new code or password, turning a user off and `signOutEverywhere` end their kept
-  sessions (so `onEnd` runs), and `renewCookie` gives the same session more days.
+  sessions (so `onEnd` runs), and `renewCookie` gives the same session more days, up to `maxDays`. `sessions.renew` on
+  its own has no longest age: an app that calls it looks at `createdAt`.
 - **On its own**, `issue`, `read` and `clear` are those of `createSessions`. `secure: true` forces the Secure flag,
   for a `__Host-` cookie name. Expired sessions are removed as new ones start, at most every ten minutes, or with
   `prune()`.
@@ -275,6 +287,7 @@ tokens.revoke(info.id);
 - **A token** has a kind, a name, a scope, a subject (what it is for, as text), an expiry, a number of uses, and when
   it was last used (stamped at most once a minute). `find` gives null for one that is unknown, of another kind or
   scope, revoked, expired or used up. `consume` takes one use, and two requests can't both take the last one.
+  Leave `scope` out for any scope: one that is given but `undefined` (a typo) fits no token.
 - **The table** (`tokens` by default, or `table`) is created if missing, like the users table: an app's own columns
   are left alone and come back in `info.row`. A token made before carries over by copying its SHA-256 hex
   (`hashOf`).
@@ -363,6 +376,8 @@ redirect(res, to);
     error result with its message, which the model reads (`onError` sees it too). Arguments come as the caller sent
     them, not checked against `inputSchema`: a tool checks what it relies on. `tools` can be a function of `ctx`
     to show a caller fewer tools; `ctx.protocolVersion` is the version in use.
+  - **A batch** (several messages in one POST) has at most 100, and 4 of them run at a time. How many requests a caller
+    sends at once is the app's to limit, when a tool is heavy.
 - **The OAuth server** is what Claude's connector expects:
   - **Discovery:** a 401 with `WWW-Authenticate: Bearer resource_metadata=…` (`challenge`, `unauthorized`), the
     protected resource metadata at `/.well-known/oauth-protected-resource` (and `…/mcp`), and the authorization server
@@ -370,17 +385,23 @@ redirect(res, to);
   - **Clients:** Claude registers itself (`/oauth/register`, at most `registrationsPerHour` per address, 20: behind a proxy, set `trustProxy`, or everyone
     shares one address), or uses
     a client id that is the URL of its metadata document (CIMD). Those are fetched only from `clientMetadataHosts`
-    (`['claude.ai']`; `'*'` for any public name, `[]` for none). Redirects go to https, or to http on localhost on any port (Claude
+    (`['claude.ai']`; `'*'` for any public name, `[]` for none). With `'*'`, a public name can still point at an address
+    on the app's own network, which keeperkit doesn't see: give a list of hosts, or run the app where it can't reach
+    anything private. Redirects go to https, or to http on localhost on any port (Claude
     Code), with localhost and 127.0.0.1 counted the same.
   - **Sign-in:** `GET /oauth/authorize` checks the client, the redirect, PKCE (S256 only) and the `resource`, then
     calls `onAuthorize` with the request. An unknown client or redirect gets an error page, never a redirect. The app
     answers with `approve(id, { subject, scopes, label })` or `deny(id)`, and sends the browser to the redirect it
-    gets. `scopes` narrows what was asked for (a list, or one string); left out, all of it is allowed. A request waits 10 minutes (`requestMinutes`) and is answered once. Its `id` holds the request itself, signed, so
+    gets. `scopes` narrows what was asked for (a list, or one string); left out, all of it is allowed. A
+    client that names no scope asks for all of them; one that names only unknown ones gets `invalid_scope`, without a
+    consent page. A request waits 10 minutes (`requestMinutes`) and is answered once. Its `id` holds the request itself, signed, so
     it is long (often 700 characters): a form field, not a column.
   - **Tokens:** `/oauth/token` takes form or JSON bodies, with public clients (PKCE alone) and secrets by Basic or
     in the body. Access tokens last an hour (`accessMinutes`). Refresh tokens last 30 days from each use
     (`refreshDays`) and rotate. A used refresh token sent again within a minute gets a new pair (a retry); later, it
-    ends the whole grant. So does a code used twice. `/oauth/revoke` ends a grant by its refresh token.
+    ends the whole grant. So does a code used twice. A thief as quick as that minute isn't noticed:
+    `refreshLeewaySeconds: 0` allows no retry at all, but then a client whose answer got lost must sign in again.
+    A grant in use has no end, unless the app sets one with `grantDays`. `/oauth/revoke` ends a grant by its refresh token.
   - **Grants:** each Allow is a grant, with the client's name, its redirect host, the subject and `label`.
     `grants({ subject })` lists them for a "connected apps" page; `revokeGrant(id)` and `revokeAll(subject)` end them
     at once (`revokeAll` also the codes not exchanged yet). A user turned off or a new password should call `revokeAll`.

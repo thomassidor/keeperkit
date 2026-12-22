@@ -16,9 +16,10 @@ export function newSecret(): string;
 export function loadSecret(file: string): string;
 export interface Sessions {
   cookieName: string;
-  /** A Set-Cookie value. */
-  issue(req: IncomingMessage, session: { subject: string; version?: number; days?: number }): string;
-  read(req: IncomingMessage): { subject: string; version: number; expires: number } | null;
+  /** A Set-Cookie value. `start`, for a renewal: when the session began (ms), which read() then gives back. */
+  issue(req: IncomingMessage, session: { subject: string; version?: number; days?: number; start?: number | null }): string;
+  /** `start` is null in a cookie never renewed. A stored session has createdAt instead. */
+  read(req: IncomingMessage): { subject: string; version: number; expires: number; start?: number | null } | null;
   clear(req: IncomingMessage): string;
 }
 export function createSessions(options: { secret: string; cookieName?: string; days?: number; sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: TrustProxy }): Sessions;
@@ -39,7 +40,8 @@ export interface StoredSessions extends Sessions {
   /** The same session for `days` more: the Set-Cookie value, or null. */
   renew(req: IncomingMessage, options?: { days?: number }): string | null;
   csrfMatches(session: { csrf?: string } | null | undefined, given: unknown): boolean;
-  list(subject: string): StoredSession[];
+  /** Without the CSRF tokens: read() and fromRequest() give a browser its own. */
+  list(subject: string): Omit<StoredSession, 'csrf'>[];
   end(id: string): boolean;
   endAll(subject: string, options?: { except?: string | null }): number;
   prune(): void;
@@ -139,7 +141,8 @@ export interface Users {
   signInWithSetupCode(code: string): Promise<User | null>;
   resetCode(id: number): { user: User; code: string };
   removeCode(id: number): User;
-  setPassword(id: number, password: string | null): Promise<User>;
+  /** removePasskeys (false): their passkeys stop working too. */
+  setPassword(id: number, password: string | null, options?: { removePasskeys?: boolean }): Promise<User>;
   update(id: number, patch: { name?: string; role?: string; note?: string | null; login?: string | null }): { before: User; after: User };
   setDisabled(id: number, disabled: boolean): User;
   signOutEverywhere(id: number): User;
@@ -152,12 +155,14 @@ export interface Users {
   /** A Set-Cookie value. */
   cookieFor(req: IncomingMessage, user: { id: number }): string;
   clearCookie(req: IncomingMessage): string;
-  /** A fresh Set-Cookie value when the request's session was issued more than afterDays (1) ago, else null. */
+  /** A fresh Set-Cookie value when the request's session was issued more than afterDays (1) ago, else null. Never past maxDays from sign-in. */
   renewCookie(req: IncomingMessage, options?: { afterDays?: number }): string | null;
   fromRequest(req: IncomingMessage): User | null;
 }
 export function createUsers(db: SqliteDatabase, options: {
   secret: string; roles?: string[]; table?: string; cookieName?: string; days?: number | Record<string, number>;
+  /** The longest a session lasts from sign-in, however often renewCookie renews it (365); null for no longest age. */
+  maxDays?: number | null;
   sameSite?: 'Strict' | 'Lax' | 'None'; trustProxy?: TrustProxy; minPasswordLength?: number;
   /** The app's own columns that must never be shown (left out of user.row), e.g. a calendar link's key. */
   secretColumns?: string[];
@@ -181,6 +186,8 @@ export interface Passkeys {
   signIn(response: { id: string; clientDataJSON: string; authenticatorData: string; signature: string; userHandle?: string }, options: { origin: string }): User | null;
   listPasskeys(userId: number): Passkey[];
   removePasskey(userId: number, id: number): boolean;
+  /** All of a user's. How many there were. */
+  removePasskeys(userId: number): number;
   renamePasskey(userId: number, id: number, name: string): boolean;
 }
 
@@ -214,7 +221,10 @@ export interface Tokens {
   kinds: Record<string, TokenKind>;
   /** A new token: show `token` once, only its hash is kept. */
   create(token: { kind: string; name: string; scope?: string | null; subject?: string | number | null; hours?: number | null; maxUses?: number | null }, by?: string | null): { token: string; info: TokenInfo };
-  /** The token's info, or null (unknown, another kind or scope, revoked, expired, used up). Stamps last used. */
+  /**
+   * The token's info, or null (unknown, another kind or scope, revoked, expired, used up). Stamps last used. A scope
+   * that is given but undefined fits no token: leave it out for any.
+   */
   find(token: string | null | undefined, options: { kind: string; scope?: string | null }): TokenInfo | null;
   /** One use of the token, or null when it has none left. */
   consume(token: string | null | undefined, options: { kind: string; scope?: string | null }): TokenInfo | null;

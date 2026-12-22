@@ -25,7 +25,7 @@ export interface Mcp<Ctx = Record<string, unknown>> {
   version: string;
   /** One JSON-RPC message in, its answer out; null for a notification. */
   handleMessage(msg: unknown, ctx?: Ctx): Promise<Record<string, unknown> | null>;
-  /** Streamable HTTP: POST with a JSON answer (202 for notifications), 405 for GET and DELETE, 403 for a foreign Origin. */
+  /** Streamable HTTP: POST with a JSON answer (202 for notifications; a batch of at most 100 gets an array), 405 for GET and DELETE, 403 for a foreign Origin. */
   /** body: the request's, when a framework has read it already (Fastify's request.body). */
   handle(req: IncomingMessage & { body?: unknown }, res: ServerResponse, options?: { ctx?: Ctx; body?: unknown }): Promise<void>;
   /** Newline-delimited JSON over stdio; resolves when the input ends. */

@@ -144,8 +144,11 @@ export function createStoredSessions({
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
-  /** A subject's sessions, newest first (for a "where you're signed in" page). */
-  const list = (subject) => store.bySubject(String(subject)).filter((r) => r.expires_at > iso()).map(view);
+  /** A subject's sessions, newest first (for a "where you're signed in" page), without their CSRF tokens. */
+  const list = (subject) => store.bySubject(String(subject)).filter((r) => r.expires_at > iso()).map((r) => {
+    const { csrf: _c, ...shown } = view(r);
+    return shown;
+  });
   /** End one session by its id (from list()). Whether there was one. */
   function end(id) {
     const r = store.get(String(id));

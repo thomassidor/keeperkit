@@ -38,8 +38,8 @@ const COLUMNS = {
 export const normalLogin = (login) => String(login ?? '').normalize('NFKC').trim().toLowerCase();
 
 export function createUsers(db, {
-  secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, sameSite = 'Lax',
-  trustProxy = true, minPasswordLength = 10, setupHours = 24, secretColumns = [], sessions: given = null,
+  secret, roles = ['viewer', 'admin'], table = 'users', cookieName = 'session', days = 30, maxDays = 365,
+  sameSite = 'Lax', trustProxy = true, minPasswordLength = 10, setupHours = 24, secretColumns = [], sessions: given = null,
   checks: givenChecks, passkeys: passkeyOptions = null,
 } = {}) {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
@@ -52,7 +52,10 @@ export function createUsers(db, {
   const sessions = given || createSessions({ secret, cookieName, days: 30, sameSite, trustProxy });
   // password checks take turns (checks.js); false turns the cap off
   const checks = givenChecks === false ? { run: (f) => f() } : givenChecks || createCheckQueue();
-  const daysFor = (role) => (typeof days === 'object' ? days[role] ?? 30 : days);
+  // how long a session is good for from now, and from sign-in however often it is renewed (null: no end to that)
+  if (maxDays !== null && !(Number(maxDays) > 0)) throw new Error('maxDays is a number of days above 0, or null for no longest age.');
+  const longest = maxDays === null ? Infinity : Number(maxDays);
+  const daysFor = (role) => Math.min(typeof days === 'object' ? days[role] ?? 30 : days, longest);
 
   db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, note TEXT, login TEXT,
@@ -215,11 +218,15 @@ export function createUsers(db, {
   /**
    * A new password (null: none); every session of theirs ends, and a setup code stops working. After a user sets
    * their own, sign them in again with the user this returns: res.setHeader('Set-Cookie', users.cookieFor(req, user)).
+   * Their passkeys keep working, unless removePasskeys: true (when someone else may have added one).
    */
-  async function setPassword(id, password) {
+  async function setPassword(id, password, { removePasskeys = false } = {}) {
     const u = must(id);
+    if (removePasskeys && !passkeys) throw new Error('removePasskeys needs createUsers({ passkeys }).');
     if (password != null) { checkLength(password); if (!u.login) throw httpError(400, 'login_missing', 'Give the user a login name first.'); }
-    st.setPassword.run(password == null ? null : await hashPassword(password), u.id);
+    const hash = password == null ? null : await hashPassword(password);
+    st.setPassword.run(hash, u.id);
+    if (removePasskeys) passkeys.removePasskeys(u.id);
     endSessions(u.id);
     return view(st.byId.get(u.id));
   }
@@ -324,7 +331,8 @@ export function createUsers(db, {
   /**
    * A fresh cookie for a session that is in use, so it doesn't end on a fixed date: the Set-Cookie value when the
    * request's session is good and was issued more than `afterDays` (1) ago, else null. Call it where the app answers
-   * a signed-in request (a page, or /api/me) and add the header. A setup session isn't renewed.
+   * a signed-in request (a page, or /api/me) and add the header. A setup session isn't renewed. No session gets older
+   * than maxDays (a year) from sign-in this way: then the person signs in again.
    */
   function renewCookie(req, { afterDays = 1 } = {}) {
     const s = sessions.read(req);
@@ -332,10 +340,14 @@ export function createUsers(db, {
     if (!m) return null;
     const u = st.byId.get(Number(m[1]));
     if (!usable(u) || Number(u.session_version) !== s.version) return null;
-    const left = s.expires - Date.now(), full = daysFor(u.role) * 864e5;
-    if (full - left <= afterDays * 864e5) return null;
+    const full = daysFor(u.role) * 864e5;
+    // when they signed in; a signed cookie that was never renewed doesn't say, but it was issued then
+    const start = s.createdAt ? Date.parse(s.createdAt) : s.start ?? s.expires - full;
+    const until = Math.min(Date.now() + full, start + longest * 864e5);
+    if (until - s.expires <= afterDays * 864e5) return null;
     // a kept session is the same session for longer; a signed one is a new cookie
-    return sessions.renew ? sessions.renew(req, { days: daysFor(u.role) }) : cookieFor(req, u);
+    const more = (until - Date.now()) / 864e5;
+    return sessions.renew ? sessions.renew(req, { days: more }) : sessions.issue(req, { subject: s.subject, version: s.version, days: more, start });
   }
 
   /**
