@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.10.0 (not released yet)
+## 0.10.0
+
+Sign-in: a limit on guessing at each account, and stronger password hashes. What an app changes is in the README, under
+"Moving an app to 0.10.0".
 
 - `keeperkit/auth`: **`createSignInLimit`**, the limit on guessing for a sign-in route, by address and by account. **An
   app changes its sign-in route to get it**: `signIns.run(req, login, check)` takes the place of `limiter.wait`, `fail`
