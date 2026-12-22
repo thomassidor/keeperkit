@@ -3,7 +3,10 @@
 // reads standard base64 and "$" as the separator, as older apps wrote them, so their hashes keep working.
 import crypto from 'node:crypto';
 
-export const SCRYPT = { N: 2 ** 15, r: 8, p: 1 };
+// One of the settings OWASP's Password Storage Cheat Sheet counts as equal (read December 2026): N 2^17 with p 1, 2^16
+// with 2, 2^15 with 3, 2^14 with 5. This one takes 32 MiB a check, where 2^17 takes 128, so checks at the same time
+// fit on a small server. About 0.5 s on a Celeron J4125 NAS (2^17: 0.7 s).
+export const SCRYPT = { N: 2 ** 15, r: 8, p: 3 };
 
 const scrypt = (secret, salt, { N, r, p }, length = 32) => new Promise((resolve, reject) =>
   crypto.scrypt(secret, salt, length, { N, r, p, maxmem: 128 * N * r * 2 }, (e, key) => (e ? reject(e) : resolve(key))));
@@ -35,8 +38,21 @@ export async function checkPassword(password, hash) {
   return crypto.timingSafeEqual(key, h.key);
 }
 
-/** Whether a hash was made with weaker settings than today's, so it's worth making again at the next sign-in. */
+// the work in a hash: how much memory is filled, times how often
+const work = ({ N, r, p }) => N * r * p;
+
+/** Whether a hash took less work than today's settings (N * r * p), so it's worth making again at the next sign-in. */
 export function needsRehash(hash, params = SCRYPT) {
   const h = parseHash(hash);
-  return !h || h.N < params.N || h.r < params.r || h.p < params.p;
+  return !h || work(h) < work(params);
+}
+
+/**
+ * The work a check of this hash falls short of one with today's settings, done for nothing. After a wrong password for
+ * an old hash, so the answer takes as long as for a login name nobody has, and doesn't tell that the account exists.
+ */
+export async function makeUpWork(hash, params = SCRYPT) {
+  const h = parseHash(hash);
+  const p = h ? Math.round((work(params) - work(h)) / (h.N * h.r)) : 0;
+  if (p > 0) await scrypt('', h.salt, { N: h.N, r: h.r, p });
 }

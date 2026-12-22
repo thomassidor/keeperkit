@@ -17,7 +17,7 @@
 // "u<id>.<expiry>.<version>.<signature>"), so its users and sessions carry over with the same secret.
 import crypto from 'node:crypto';
 import { makeCode, normalizeCode } from './codes.js';
-import { SCRYPT, checkPassword, hashPassword, needsRehash } from './password.js';
+import { SCRYPT, checkPassword, hashPassword, makeUpWork, needsRehash } from './password.js';
 import { createCheckQueue } from './checks.js';
 import { createPasskeyStore } from './passkeys.js';
 import { createSessions } from './session.js';
@@ -295,6 +295,7 @@ export function createUsers(db, {
     }
     const { ok, better } = await checks.run(async () => {
       const right = await checkPassword(password, u.password_hash);
+      if (!right) await makeUpWork(u.password_hash);   // an old hash is quicker to check than the dummy
       return { ok: right, better: right && needsRehash(u.password_hash) ? await hashPassword(password) : null };
     }, key);
     if (!ok) return null;
