@@ -15,6 +15,16 @@ export const home = (d) => path.resolve(String(d).replace(/^~(?=$|[\\/])/, os.ho
 const SIGNED_OUT = /not logged in|log ?in|\/login|authenticat|api key|unauthori[sz]ed|sign(ed)? ?in/i;
 const extOf = (mediaType) => ({ 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp' }[mediaType] || '.jpg');
 
+// Where the CLIs run: an empty folder only this user can write to, one per process. They read settings from the folder
+// they run in, and anyone on the machine can put a file in the shared temp folder.
+let ownDir = null;
+function workDir() {
+  if (ownDir && fs.existsSync(ownDir)) return ownDir;
+  if (!ownDir) process.once('exit', () => { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch { /* left for the system */ } });
+  ownDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keeperkit-cwd-'));
+  return ownDir;
+}
+
 export const CLIS = {
   'claude-code': {
     label: 'Claude Code', short: 'Claude', command: 'claude', holdsSchema: true, images: true,
@@ -31,7 +41,7 @@ export const CLIS = {
       return env;
     },
     // Images go as content blocks of one stream-json message; stream-json input needs stream-json output.
-    args: (s, req) => ['-p', ...(s.model ? ['--model', s.model] : []), ...(s.effort ? ['--effort', s.effort] : []),
+    args: (s, req) => ['-p', ...(s.model ? ['--model', s.model] : []), ...(req.effort || s.effort ? ['--effort', req.effort || s.effort] : []),
       ...(req.images?.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']),
       '--tools', '', '--no-session-persistence',
       ...(req.system ? ['--system-prompt', req.system] : []),
@@ -65,13 +75,14 @@ export const CLIS = {
     // codex exec: no session kept, a read-only sandbox, the answer held to the schema and written to a file
     args: (s, req, tmp) => ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--color', 'never',
       ...(req.schema ? ['--output-schema', tmp.schema] : []), '--output-last-message', tmp.answer,
-      ...tmp.images.flatMap((f) => ['--image', f]), ...(s.model ? ['--model', s.model] : []), '-'],
+      ...tmp.images.flatMap((f) => ['--image', f]), ...(s.model ? ['--model', s.model] : []),
+      ...(req.effort || s.effort ? ['-c', `model_reasoning_effort=${req.effort || s.effort}`] : []), '-'],
     schemaFile: strictSchema,
     input: (req) => (req.system ? `${req.system}\n\n${req.prompt}` : req.prompt),
     read(out, { tmp, req }) {
       const text = fs.existsSync(tmp.answer) ? fs.readFileSync(tmp.answer, 'utf8') : '';
       const data = req.schema ? jsonIn(text) : null;
-      return { data: data && stripNulls(data), text };
+      return { data: data && stripNulls(data, req.schema), text };
     },
     // `codex login status` exits 0 when signed in, and says how on stderr
     status: { args: ['login', 'status'], read: (out, code, err) => ({ loggedIn: code === 0, who: code === 0 ? (err || out).trim().split('\n')[0].replace(/^Logged in using /i, '') : '' }) },
@@ -119,6 +130,7 @@ export function runCli(s, req) {
   const a = CLIS[s.backend];
   const command = s.command || a.command;
   if (!command) return Promise.reject(new LlmError('not_installed', 'No command is set for your own agent.'));
+  if (req.signal?.aborted) return Promise.reject(new LlmError('failed', 'Stopped.'));
   if (req.images?.length && !a.images) return Promise.reject(new LlmError('failed', `${a.label} can't be sent images here.`));
   let tmp = { images: [] };
   if (a.files) {
@@ -130,31 +142,49 @@ export function runCli(s, req) {
   const full = a.holdsSchema || !req.schema ? req
     : { ...req, prompt: `${req.prompt}\n\n# Answer format\nAnswer with one JSON object and nothing else (no prose, no code fence), matching this JSON schema:\n${JSON.stringify(req.schema)}` };
   return new Promise((resolve, reject) => {
-    const done = (fn, v) => { if (tmp.dir) fs.rmSync(tmp.dir, { recursive: true, force: true }); fn(v); };
-    let child;
-    try { child = spawnCommand(command, a.args(s, full, tmp), { cwd: os.tmpdir(), env: a.env(s, tmp) }); } catch (e) { return done(reject, new LlmError('failed', e.message)); }
-    let out = '', err = '', over = false;
-    const timer = setTimeout(() => { over = true; child.kill('SIGTERM'); }, (s.timeoutSeconds || 600) * 1000);
-    const abort = () => child.kill('SIGTERM');
+    let child, timer, abort, settled = false;
+    // on Windows a folder can't go while the command still runs in it: tried again once it has closed
+    const cleanUp = () => { if (tmp.dir) try { fs.rmSync(tmp.dir, { recursive: true, force: true }); } catch { /* at close */ } };
+    const done = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (abort) req.signal?.removeEventListener('abort', abort);
+      cleanUp();
+      fn(v);
+    };
+    try { child = spawnCommand(command, a.args(s, full, tmp), { cwd: workDir(), env: a.env(s, tmp) }); } catch (e) { return done(reject, new LlmError('failed', e.message)); }
+    let out = '', err = '', hardKill;
+    // answers at once: a program the command started can keep its output open long after the command is gone
+    const stop = (error) => {
+      child.kill('SIGTERM');
+      hardKill = setTimeout(() => child.kill('SIGKILL'), 5000);
+      hardKill.unref();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      done(reject, error);
+    };
+    timer = setTimeout(() => stop(new LlmError('timeout', `${a.short} took longer than ${s.timeoutSeconds || 600} s.`)), (s.timeoutSeconds || 600) * 1000);
+    abort = () => stop(new LlmError('failed', 'Stopped.'));
     req.signal?.addEventListener('abort', abort, { once: true });
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (err += d));
+    // as text: a letter split over two chunks stays whole
+    child.stdout.setEncoding('utf8').on('data', (d) => (out += d));
+    child.stderr.setEncoding('utf8').on('data', (d) => (err += d));
     child.stdin.on('error', () => {});
     child.on('error', (e) => {
-      clearTimeout(timer);
       done(reject, e.code === 'ENOENT' ? new LlmError('not_installed', `Couldn't find ${a.label} ("${command}"). ${a.install}`) : new LlmError('failed', e.message));
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
-      req.signal?.removeEventListener('abort', abort);
-      if (over) return done(reject, new LlmError('timeout', `${a.short} took longer than ${s.timeoutSeconds || 600} s.`));
-      if (req.signal?.aborted) return done(reject, new LlmError('failed', 'Stopped.'));
+      clearTimeout(hardKill);
+      if (settled) return cleanUp();
       let r;
       try { r = a.read(out, { tmp, req: full, code, err }); } catch (e) { return done(reject, e instanceof LlmError ? e : new LlmError('failed', e.message)); }
       if (req.schema ? r.data : code === 0 && r.text != null) return done(resolve, { data: r.data ?? null, text: r.text ?? '', cost: r.cost || 0, usage: r.usage || null, model: r.model || s.model || null });
       const tail = (err || out).trim().slice(-400);
       if (code) return done(reject, new LlmError(SIGNED_OUT.test(tail) ? 'not_signed_in' : 'failed', `${a.label} exited with ${code}: ${tail}`));
-      done(reject, new LlmError('bad_answer', `${a.short} didn't answer with the JSON object.`));
+      if (!req.schema) return done(reject, new LlmError('bad_answer', `${a.short}'s answer couldn't be read.`));
+      // no JSON object in it: index.js asks once more
+      done(resolve, { data: null, text: r.text ?? '', cost: r.cost || 0, usage: r.usage || null, model: r.model || s.model || null });
     });
     child.stdin.end(a.input(full));
   });
@@ -167,10 +197,10 @@ export function cliStatus(s) {
   if (!a.status || !command) return Promise.resolve(null);
   return new Promise((resolve) => {
     let out = '', err = '', child;
-    try { child = spawnCommand(command, a.status.args, { cwd: os.tmpdir(), env: a.env(s, { images: [] }) }); } catch { return resolve(null); }
-    const timer = setTimeout(() => child.kill(), 15000);
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (err += d));
+    try { child = spawnCommand(command, a.status.args, { cwd: workDir(), env: a.env(s, { images: [] }) }); } catch { return resolve(null); }
+    const timer = setTimeout(() => { child.kill(); child.stdout.destroy(); child.stderr.destroy(); resolve(null); }, 15000);
+    child.stdout.setEncoding('utf8').on('data', (d) => (out += d));
+    child.stderr.setEncoding('utf8').on('data', (d) => (err += d));
     child.on('error', () => { clearTimeout(timer); resolve(null); });
     child.on('close', (code) => { clearTimeout(timer); try { resolve(a.status.read(out, code, err)); } catch { resolve(null); } });
   });

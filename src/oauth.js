@@ -21,7 +21,7 @@
 //   // from its cross-site check):
 //   if (await oauth.handle(req, res)) return
 //   // the consent form's POST, after the app's own session and CSRF checks:
-//   const { redirect } = allow ? oauth.approve(id, { subject: `user:${me.id}`, label: me.name }) : oauth.deny(id)
+//   const { redirect } = allow ? oauth.approve(id, { subject: String(me.id), label: me.name }) : oauth.deny(id)
 //   // the MCP endpoint
 //   const who = oauth.verify(req)               // { subject, scopes, client, grantId, … } or null
 //   if (!who) return oauth.challenge(res)
@@ -29,13 +29,17 @@
 // Tokens are random and kept as SHA-256 only, in three tables (prefix `table`, default "oauth"): clients, grants
 // (one per "Allow", listed and revoked by the app) and tokens (codes, access and refresh tokens).
 import crypto from 'node:crypto';
-import { clientAddress } from './http.js';
+import { isPrivateHostName, limitKey } from './http.js';
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const rand = (n = 32) => crypto.randomBytes(n).toString('base64url');
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const sameHash = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const sameHash = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
 
 class OAuthError extends Error {
   constructor(error, description, status = 400) { super(description); this.error = error; this.status = status; }
@@ -74,20 +78,39 @@ function redirectMatches(given, registered) {
   return host(a) === host(b) && a.pathname === b.pathname && a.search === b.search && !a.hash;
 }
 
-async function readBody(req, limit = 64 << 10) {
+async function readBody(req, given, limit = 64 << 10) {
+  if (given !== undefined) return given;
   if (req.body !== undefined) return req.body;
+  if (req.readableEnded) throw new OAuthError('server_error', 'The body was read already: the app must give it to handle() as { body }.', 500);
   const chunks = []; let size = 0;
-  for await (const c of req) {
+  try {
+    for await (const c of req) {
+      size += c.length;
+      if (size > limit) throw new OAuthError('invalid_request', 'The request is too large.', 413);
+      chunks.push(c);
+    }
+  } catch (e) {
+    if (e instanceof OAuthError) throw e;
+    throw new OAuthError('invalid_request', 'The request broke off.');   // the caller hung up: nothing for the app to catch
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** A fetch answer's text, or null past the limit (without reading on). */
+async function textUpTo(r, limit) {
+  if (Number(r.headers.get('content-length')) > limit) return null;
+  const chunks = []; let size = 0;
+  for await (const c of r.body || []) {
     size += c.length;
-    if (size > limit) throw new OAuthError('invalid_request', 'The request is too large.', 413);
+    if (size > limit) return null;
     chunks.push(c);
   }
   return Buffer.concat(chunks).toString('utf8');
 }
 
 /** A form (the token endpoint's) or JSON body as a plain object of strings. */
-async function readParams(req) {
-  const body = await readBody(req);
+async function readParams(req, given) {
+  const body = await readBody(req, given);
   if (body && typeof body === 'object' && !Buffer.isBuffer(body)) return { ...body };
   const text = String(body || '');
   const type = String(req.headers?.['content-type'] || '').toLowerCase();
@@ -141,7 +164,8 @@ export function createOAuth(db, {
     clientInsert: q(`INSERT INTO ${T.clients} (id, secret_hash, name, redirect_uris, auth_method, created_at, created_from) VALUES (?, ?, ?, ?, ?, ?, ?)`),
     clientTouch: q(`UPDATE ${T.clients} SET last_used_at = ? WHERE id = ?`),
     clientCount: q(`SELECT COUNT(*) AS n FROM ${T.clients}`),
-    clientsUnused: q(`DELETE FROM ${T.clients} WHERE last_used_at IS NULL AND created_at < ?`),
+    clientsUnused: q(`DELETE FROM ${T.clients} WHERE created_at < ? AND id NOT IN (SELECT client_id FROM ${T.grants})
+      AND id NOT IN (SELECT client_id FROM ${T.tokens} WHERE kind = 'code')`),
     grantInsert: q(`INSERT INTO ${T.grants} (client_id, client_name, redirect_host, subject, scope, resource, label, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     grantById: q(`SELECT * FROM ${T.grants} WHERE id = ?`),
     grantTouch: q(`UPDATE ${T.grants} SET last_used_at = ? WHERE id = ?`),
@@ -151,6 +175,7 @@ export function createOAuth(db, {
     tokenByHash: q(`SELECT * FROM ${T.tokens} WHERE hash = ? AND kind = ?`),
     tokenUse: q(`UPDATE ${T.tokens} SET used_at = ? WHERE hash = ? AND used_at IS NULL`),
     tokenSetGrant: q(`UPDATE ${T.tokens} SET grant_id = ? WHERE hash = ?`),
+    codesOpen: q(`SELECT hash, data FROM ${T.tokens} WHERE kind = 'code' AND grant_id IS NULL`),
     tokenDelete: q(`DELETE FROM ${T.tokens} WHERE hash = ?`),
     tokensExpired: q(`DELETE FROM ${T.tokens} WHERE expires_at <= ?`),
   };
@@ -158,9 +183,16 @@ export function createOAuth(db, {
   // --- clients -------------------------------------------------------------------------------------------------
 
   const metadataCache = new Map();   // url -> { client, until }
-  const metadataAllowed = (u) => clientMetadataHosts === '*' || (Array.isArray(clientMetadataHosts) && clientMetadataHosts.map((h) => String(h).toLowerCase()).includes(u.hostname));
+  // '*' is any public name: a client id must not make the app call its own network
+  const metadataAllowed = (u) => (clientMetadataHosts === '*' && !isPrivateHostName(u.hostname.replace(/\.$/, ''))) || (Array.isArray(clientMetadataHosts) && clientMetadataHosts.map((h) => String(h).toLowerCase()).includes(u.hostname));
 
-  /** A client id that is the URL of its metadata document (CIMD): fetched (no redirects, 64 KB, 5 s) and cached. */
+  const metadataId = (id) => {
+    if (typeof id !== 'string' || !id.startsWith('https://') || id.length > 500) return false;
+    try { return metadataAllowed(new URL(id)); } catch { return false; }
+  };
+
+  /** A client id that is the URL of its metadata document (CIMD): fetched (no redirects, 64 KB, 5 s) and cached.
+   * When its host doesn't answer, the copy from before is used. */
   async function metadataClient(id) {
     let u;
     try { u = new URL(id); } catch { return null; }
@@ -170,13 +202,14 @@ export function createOAuth(db, {
     let doc, maxAge = 3600;
     try {
       const r = await fetchImpl(id, { redirect: 'error', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
+      if (r.status >= 500) return hit?.client || null;
       if (!r.ok) return null;
-      const text = await r.text();
-      if (text.length > 64 << 10) return null;
+      const text = await textUpTo(r, 64 << 10);
+      if (text === null) return null;
       doc = JSON.parse(text);
       const m = /max-age=(\d+)/i.exec(r.headers.get('cache-control') || '');
       if (m) maxAge = Math.min(86400, Math.max(300, Number(m[1])));
-    } catch { return null; }
+    } catch { return hit?.client || null; }
     if (!doc || doc.client_id !== id || !Array.isArray(doc.redirect_uris) || !doc.redirect_uris.length) return null;
     if (doc.redirect_uris.some((x) => redirectProblem(x))) return null;
     const method = doc.token_endpoint_auth_method || 'none';
@@ -196,12 +229,12 @@ export function createOAuth(db, {
   }
 
   const registrations = new Map();   // address -> [times]
-  async function register(req, res) {
+  async function register(req, res, body) {
     if (!registration) throw new OAuthError('invalid_request', 'Clients are not registered here.', 404);
-    const from = clientAddress(req, { trustProxy });
+    const from = limitKey(req, { trustProxy });
     const recent = (registrations.get(from) || []).filter((t) => now() - t < 3600e3);
     if (recent.length >= registrationsPerHour) throw new OAuthError('invalid_request', 'Too many clients registered from here; try again later.', 429);
-    const m = await readParams(req);
+    const m = await readParams(req, body);
     const uris = m.redirect_uris;
     if (!Array.isArray(uris) || !uris.length || uris.length > 10) throw new OAuthError('invalid_redirect_uri', 'Give redirect_uris: 1 to 10 addresses.');
     for (const x of uris) { const p = redirectProblem(x); if (p) throw new OAuthError('invalid_redirect_uri', `The redirect URI ${String(x).slice(0, 200)} ${p}.`); }
@@ -213,7 +246,7 @@ export function createOAuth(db, {
     if (!Array.isArray(types) || types.some((t) => t !== 'code')) throw new OAuthError('invalid_client_metadata', 'response_types can only be code.');
     const name = String(m.client_name ?? '').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Unnamed client';
 
-    if (Number(st.clientCount.get().n) >= maxClients) st.clientsUnused.run(iso(now() - 864e5));
+    if (Number(st.clientCount.get().n) >= maxClients) st.clientsUnused.run(iso(now() - 3600e3));   // those no one ever allowed
     if (Number(st.clientCount.get().n) >= maxClients) throw new OAuthError('invalid_request', 'Too many clients are registered.', 429);
     recent.push(now());
     registrations.set(from, recent);
@@ -242,18 +275,33 @@ export function createOAuth(db, {
       try { id = decodeURIComponent(raw.slice(0, i).replace(/\+/g, ' ')); secret = decodeURIComponent(raw.slice(i + 1).replace(/\+/g, ' ')); } catch { throw new OAuthError('invalid_client', 'Bad Basic credentials.', 401); }
       basic = true;
     }
-    const client = await clientFor(id);
+    // a metadata client is public, and its codes and tokens are tied to its id: its document, read when it asked to
+    // sign in, isn't needed again, so a refresh works while the client's site is down
+    const client = metadataId(id) ? { id, authMethod: 'none', kind: 'metadata' } : await clientFor(id);
     const fail = () => Object.assign(new OAuthError('invalid_client', 'Unknown client, or a wrong secret.', 401), { basic });
     if (!client) throw fail();
     if (client.authMethod !== 'none' && !(secret && sameHash(sha(secret), client.secretHash))) throw fail();
-    if (client.kind === 'registered') st.clientTouch.run(iso(), client.id);
     return client;
   }
 
   // --- authorization -------------------------------------------------------------------------------------------
 
-  const pending = new Map();   // request id -> { …, until }
-  const prunePending = () => { for (const [k, v] of pending) if (v.until <= now()) pending.delete(k); };
+  // A waiting request is kept in its own id, signed (the key is made at start, so a restart ends the waiting ones):
+  // anyone can start a sign-in, and nothing they start takes room here or keeps others out. Only the ones answered
+  // are remembered, until they would have expired, so each is answered once.
+  const KEY = crypto.randomBytes(32);
+  const answered = new Map();   // signature -> until
+  const macOf = (body) => crypto.createHmac('sha256', KEY).update(body).digest('base64url');
+  const seal = (p) => {
+    const body = Buffer.from(JSON.stringify({ ...p, nonce: rand(9) })).toString('base64url');
+    return `${body}.${macOf(body)}`;
+  };
+  const opened = (id) => {
+    const [body, mac, more] = String(id).split('.');
+    if (!mac || more !== undefined || !sameHash(mac, macOf(body)) || answered.has(mac)) return null;
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    return p.until > now() ? { ...p, id: String(id), mac } : null;
+  };
 
   function errorRedirect(redirectUri, state, error, description) {
     const u = new URL(redirectUri);
@@ -294,22 +342,23 @@ export function createOAuth(db, {
       if (resource !== RESOURCE) return back('invalid_target', `This server gives tokens for ${RESOURCE} only.`);
     }
     const asked = String(g('scope') || '').split(/\s+/).filter((s) => SCOPES.includes(s));
-    const p = { id: rand(24), client, redirectUri, state, challenge, resource, scopes: asked.length ? [...new Set(asked)] : SCOPES, until: now() + requestMinutes * 60e3 };
-    prunePending();
-    if (pending.size > 1000) return page(res, 503, 'Too many sign-ins are waiting; try again in a few minutes.');
-    pending.set(p.id, p);
-    return onAuthorize(req, res, view(p));
+    const p = {
+      client: { id: client.id, name: client.name, kind: client.kind, host: client.host }, redirectUri, state, challenge, resource,
+      scopes: asked.length ? [...new Set(asked)] : SCOPES, until: now() + requestMinutes * 60e3,
+    };
+    return onAuthorize(req, res, view({ ...p, id: seal(p) }));
   }
 
   const take = (id) => {
-    const p = pending.get(String(id));
-    pending.delete(String(id));
-    if (!p || p.until <= now()) throw Object.assign(new Error('This sign-in has expired: start it again from the app.'), { status: 400, code: 'request_expired' });
+    const p = opened(id);
+    if (!p) throw Object.assign(new Error('This sign-in has expired: start it again from the app.'), { status: 400, code: 'request_expired' });
+    for (const [k, until] of answered) if (until <= now()) answered.delete(k);
+    answered.set(p.mac, p.until);
     return p;
   };
 
   /** A waiting request, as onAuthorize got it, or null (unknown or expired). */
-  const request = (id) => { const p = pending.get(String(id)); return p && p.until > now() ? view(p) : null; };
+  const request = (id) => view(opened(id));
 
   /**
    * The person allowed the client: { redirect }, where the browser goes next (with the code). subject is who they
@@ -347,6 +396,7 @@ export function createOAuth(db, {
     st.tokenInsert.run(sha(access), 'access', grant.id, grant.client_id, iso(now() + accessMinutes * 60e3), iso(), null);
     st.tokenInsert.run(sha(refresh), 'refresh', grant.id, grant.client_id, iso(now() + refreshDays * 864e5), iso(), null);
     st.grantTouch.run(iso(), grant.id);
+    st.clientTouch.run(iso(), grant.client_id);
     return { access_token: access, token_type: 'Bearer', expires_in: accessMinutes * 60, refresh_token: refresh, scope: grant.scope };
   }
 
@@ -358,8 +408,8 @@ export function createOAuth(db, {
 
   const live = (row) => row && row.expires_at > iso();
 
-  async function token(req, res) {
-    const m = await readParams(req);
+  async function token(req, res, body) {
+    const m = await readParams(req, body);
     const client = await authenticate(req, m);
     const checkResource = (want) => {
       if (!m.resource) return;
@@ -403,8 +453,8 @@ export function createOAuth(db, {
     throw new OAuthError('unsupported_grant_type', 'grant_type must be authorization_code or refresh_token.');
   }
 
-  async function revocation(req, res) {
-    const m = await readParams(req);
+  async function revocation(req, res, body) {
+    const m = await readParams(req, body);
     const client = await authenticate(req, m);
     const t = String(m.token || '');
     for (const kind of ['refresh', 'access']) {
@@ -470,10 +520,14 @@ export function createOAuth(db, {
     endGrant(g.id);
     return grantView(st.grantById.get(g.id));
   }
-  /** Ends every grant of a subject (a user turned off, a new password). How many ended. */
+  /**
+   * Ends every grant of a subject (a user turned off, a new password), and any code they allowed that no client has
+   * exchanged yet. How many grants ended.
+   */
   function revokeAll(subject) {
     const list = grants({ subject });
     for (const g of list) endGrant(g.id);
+    for (const c of st.codesOpen.all()) if (JSON.parse(c.data).subject === String(subject)) st.tokenDelete.run(c.hash);
     return list.length;
   }
 
@@ -519,10 +573,13 @@ export function createOAuth(db, {
 
   /**
    * Answers the requests that are this module's (the metadata, /oauth/authorize, /oauth/token, /oauth/register,
-   * /oauth/revoke) and resolves true; false for any other, which the app handles.
+   * /oauth/revoke) and resolves true; false for any other, which the app handles. body: the request's, when a
+   * framework has read it already (Fastify's request.body).
    */
-  async function handle(req, res) {
-    const url = new URL(req.url || '/', ISSUER);
+  async function handle(req, res, { body } = {}) {
+    let url;
+    // "//" is a path here, not the start of a host; what can't be read isn't ours
+    try { const raw = req.url || '/'; url = new URL(raw.startsWith('/') ? ISSUER + raw : raw, ISSUER); } catch { return false; }
     const path = url.pathname;
     const ours = path === PRM_PATH || path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-authorization-server' || path.startsWith('/oauth/');
     if (!ours) return false;
@@ -536,9 +593,9 @@ export function createOAuth(db, {
         if (['/oauth/token', '/oauth/register', '/oauth/revoke'].includes(path)) return send(res, 405, { error: 'invalid_request', error_description: 'Use POST.' }, { Allow: 'POST' });
         return false;
       }
-      if (path === '/oauth/token') return await token(req, res);
-      if (path === '/oauth/register') return await register(req, res);
-      if (path === '/oauth/revoke') return await revocation(req, res);
+      if (path === '/oauth/token') return await token(req, res, body);
+      if (path === '/oauth/register') return await register(req, res, body);
+      if (path === '/oauth/revoke') return await revocation(req, res, body);
       return false;
     } catch (e) {
       if (!(e instanceof OAuthError)) throw e;

@@ -51,7 +51,7 @@ export function createSessions({ secret, cookieName = 'session', days = 30, same
   /** The Set-Cookie value for a new session. `days` here overrides the default for this cookie. */
   function issue(req, { subject, version = 0, days: d = days }) {
     if (!SUBJECT.test(String(subject))) throw new Error('A session subject is letters, digits, "_" and "-" only.');
-    const exp = Date.now() + d * 864e5;
+    const exp = Math.round(Date.now() + d * 864e5);   // whole: a "." would split the cookie
     const body = `${subject}.${exp}.${Number(version) || 0}`;
     return cookie(cookieName, `${body}.${sign(body)}`, { maxAge: d * 86400, sameSite, secure: secure(req) });
   }

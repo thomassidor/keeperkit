@@ -17,7 +17,7 @@
 // "u<id>.<expiry>.<version>.<signature>"), so its users and sessions carry over with the same secret.
 import crypto from 'node:crypto';
 import { makeCode, normalizeCode } from './codes.js';
-import { checkPassword, hashPassword, needsRehash } from './password.js';
+import { SCRYPT, checkPassword, hashPassword, needsRehash } from './password.js';
 import { createCheckQueue } from './checks.js';
 import { createPasskeyStore } from './passkeys.js';
 import { createSessions } from './session.js';
@@ -44,7 +44,7 @@ export function createUsers(db, {
   if (!/^[A-Za-z_]\w*$/.test(table)) throw new Error(`Not a table name: ${table}`);
   if (!roles.length) throw new Error('Give at least one role.');
   const hidden = new Set([...SECRET_COLUMNS, ...secretColumns]);
-  const rank = Object.fromEntries(roles.map((r, i) => [r, i + 1]));
+  const rank = Object.assign(Object.create(null), Object.fromEntries(roles.map((r, i) => [r, i + 1])));   // no "constructor" in it
   // signed cookies (nothing kept), or sessions kept on the server (createStoredSessions), one per browser
   const sessions = given || createSessions({ secret, cookieName, days: 30, sameSite, trustProxy });
   // password checks take turns (checks.js); false turns the cap off
@@ -75,7 +75,8 @@ export function createUsers(db, {
     setPassword: q(`UPDATE ${table} SET password_hash = ?, setup_lookup = NULL, setup_hash = NULL, setup_expires_at = NULL, session_version = session_version + 1 WHERE id = ?`),
     setSetup: q(`UPDATE ${table} SET setup_lookup = ?, setup_hash = ?, setup_expires_at = ? WHERE id = ?`),
     active: q(`SELECT * FROM ${table} WHERE disabled_at IS NULL ORDER BY id`),
-    rehash: q(`UPDATE ${table} SET password_hash = ? WHERE id = ?`),
+    firstPassword: q(`UPDATE ${table} SET password_hash = ? WHERE id = ?`),
+    rehash: q(`UPDATE ${table} SET password_hash = ? WHERE id = ? AND password_hash = ?`),   // never over a newer password
     update: q(`UPDATE ${table} SET name = ?, role = ?, note = ?, login = ? WHERE id = ?`),
     disable: q(`UPDATE ${table} SET disabled_at = ?, session_version = session_version + 1 WHERE id = ?`),
     enable: q(`UPDATE ${table} SET disabled_at = NULL WHERE id = ?`),
@@ -87,6 +88,8 @@ export function createUsers(db, {
   const lookupOf = (code) => crypto.createHmac('sha256', String(secret)).update(`user-code:${normalizeCode(code)}`).digest('hex');
   const setupLookupOf = (code) => crypto.createHmac('sha256', String(secret)).update(`setup-code:${normalizeCode(code)}`).digest('hex');
   const setupPending = (u) => Boolean(u.setup_hash && u.setup_expires_at && Date.parse(u.setup_expires_at) > Date.now());
+  // the version a setup session carries: its code's own, so a new setup code (or a new session version) ends it
+  const setupVersion = (u) => crypto.createHash('sha256').update(`${u.session_version}:${u.setup_lookup}`).digest().readUIntBE(0, 6);
   // a code's hash: scrypt on the normalized code; "salt:hex" is how familykeeper stored it (scrypt's defaults)
   const codeHash = (code) => { const salt = crypto.randomBytes(16).toString('hex'); return `${salt}:${crypto.scryptSync(normalizeCode(code), salt, 32).toString('hex')}`; };
   const codeMatches = (code, stored) => {
@@ -148,7 +151,7 @@ export function createUsers(db, {
     if (setup && !l) throw httpError(400, 'login_missing', 'Someone who chooses a password needs a login name.');
     const hash = password != null ? await hashPassword(password) : null;
     const id = Number(st.insert.run(n, r, cleanNote(note), l, now(), by).lastInsertRowid);
-    if (hash) st.rehash.run(hash, id);
+    if (hash) st.firstPassword.run(hash, id);
     let made = null;
     if (code) { made = newCode(); st.setCode.run(lookupOf(made), codeHash(made), id); }
     if (setup) return { ...issueSetupCode(id), code: made };
@@ -158,7 +161,7 @@ export function createUsers(db, {
   /**
    * A one-time setup code: whoever signs in with it must choose a password (for the user's login name) before
    * anything else. It lasts `hours` (setupHours, 24, by default), and stops working when the password is set or a
-   * new setup code is made. Returns { user, setupCode, expiresAt }: hand the code over once, it isn't kept.
+   * new setup code is made, and so does a session that began with it. Returns { user, setupCode, expiresAt }: hand the code over once, it isn't kept.
    */
   function issueSetupCode(id, { hours = setupHours } = {}) {
     const u = must(id);
@@ -167,6 +170,7 @@ export function createUsers(db, {
     do { setupCode = makeCode(); } while (st.bySetup.get(setupLookupOf(setupCode)));
     const expiresAt = new Date(Date.now() + hours * 36e5).toISOString();
     st.setSetup.run(setupLookupOf(setupCode), codeHash(setupCode), expiresAt, u.id);
+    sessions.endAll?.(`s${u.id}`);
     return { user: view(st.byId.get(u.id)), setupCode, expiresAt };
   }
 
@@ -272,23 +276,31 @@ export function createUsers(db, {
     return view(st.byId.get(u.id), { mustSetPassword: true });
   }
 
-  // checked against when the login name is unknown, so a wrong name takes as long as a wrong password
-  let dummy = null;
+  // checked against when the login name is unknown, so a wrong name takes as long as a wrong password (random bytes
+  // where the key goes: no password matches, and making it costs nothing)
+  const dummy = ['scrypt', SCRYPT.N, SCRYPT.r, SCRYPT.p, crypto.randomBytes(16).toString('base64url'), crypto.randomBytes(32).toString('base64url')].join(':');
   /**
    * The user a login name and password belong to, or null. A hash made with weaker settings is made again. The check
    * waits its turn (`checks`); `key` (the caller's limitKey) keeps one caller from taking every turn. When there is
-   * no room it throws `busy` (status 503).
+   * no room it throws `busy` (status 503). A password changed, or a user turned off, while the check waited: null.
    */
   async function signInWithPassword(login, password, { key = null } = {}) {
     const u = st.byLogin.get(normalLogin(login));
     if (!usable(u) || !u.password_hash) {
-      dummy ||= await hashPassword(crypto.randomBytes(12).toString('hex'));
       await checks.run(() => checkPassword(password, dummy), key);
       return null;
     }
-    if (!(await checks.run(() => checkPassword(password, u.password_hash), key))) return null;
-    if (needsRehash(u.password_hash)) st.rehash.run(await hashPassword(password), u.id);
-    return seen(u);
+    const { ok, better } = await checks.run(async () => {
+      const right = await checkPassword(password, u.password_hash);
+      return { ok: right, better: right && needsRehash(u.password_hash) ? await hashPassword(password) : null };
+    }, key);
+    if (!ok) return null;
+    // the check took a while: what was checked must still be their password. Another sign-in may have made the hash
+    // again meanwhile, which keeps the session version; a new password moves it on.
+    const nowU = st.byId.get(u.id);
+    if (!usable(nowU) || (nowU.password_hash !== u.password_hash && nowU.session_version !== u.session_version)) return null;
+    if (better) st.rehash.run(better, u.id, u.password_hash);
+    return seen(nowU);
   }
 
   /**
@@ -299,7 +311,7 @@ export function createUsers(db, {
     const u = must(user.id);
     if (user.mustSetPassword) {
       if (!setupPending(u)) throw httpError(400, 'setup_expired', 'That setup code has expired.');
-      return sessions.issue(req, { subject: `s${u.id}`, version: u.session_version, days: (Date.parse(u.setup_expires_at) - Date.now()) / 864e5 });
+      return sessions.issue(req, { subject: `s${u.id}`, version: setupVersion(u), days: (Date.parse(u.setup_expires_at) - Date.now()) / 864e5 });
     }
     return sessions.issue(req, { subject: `u${u.id}`, version: u.session_version, days: daysFor(u.role) });
   }
@@ -331,7 +343,7 @@ export function createUsers(db, {
     const m = s && /^([us])(\d+)$/.exec(s.subject);
     if (!m) return null;
     const u = st.byId.get(Number(m[2]));
-    if (!usable(u) || Number(u.session_version) !== s.version) return null;
+    if (!usable(u) || (m[1] === 's' ? setupVersion(u) : Number(u.session_version)) !== s.version) return null;
     const session = s.id ? { id: s.id, csrf: s.csrf, expiresAt: s.expiresAt } : null;
     if (m[1] === 's') return setupPending(u) ? view(u, { mustSetPassword: true, session }) : null;
     // last seen, at most every ten minutes

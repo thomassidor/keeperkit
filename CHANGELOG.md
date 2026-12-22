@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.9.0
+
+Fixes from a review of the whole kit. **Worth updating to soon** for an app with passwords or `keeperkit/oauth`.
+
+- Sign-in:
+  - A password changed while a sign-in with the old one waited no longer lets it in, and making an old hash again never
+    overwrites a newer password.
+  - A new setup code ends a session that began with an earlier one. **Setup sessions from before this version end**: the
+    person uses their code again.
+  - Every password hash made at sign-in counts towards the cap. Hashes with a key of another length than 32 bytes are
+    checked. A role or kind of token named like `constructor` is refused. Signed cookies work for any fraction of a day.
+- `keeperkit/oauth`:
+  - A request for `//` no longer throws, nor does a caller who hangs up halfway through a body.
+  - Waiting sign-ins take no room on the server, so a flood of them keeps nobody out. **A request's `id` is longer now**
+    (often 700 characters).
+  - The registration limit counts an IPv6 address as its /64. When the clients are full, the ones nobody ever allowed go
+    after an hour, whatever they sent to the token endpoint.
+  - `revokeAll` also ends codes not exchanged yet. Tokens refresh while a client's metadata can't be fetched.
+    `clientMetadataHosts: '*'` leaves out addresses and local names.
+- `keeperkit/mcp` and `keeperkit/oauth`: `handle(…, { body })` takes a body a framework has read already (Fastify).
+  Without it they answer 500 instead of never. A body far over the limit no longer leaves a call waiting.
+- `keeperkit/llm`:
+  - Letters like æ, ø and å stay whole in long answers from a CLI. A timeout or `signal` answers at once, and a signal
+    aborted before the call starts nothing. CLIs run in an empty folder of the user's own instead of the shared temp folder.
+  - An answer without JSON is asked for once more, like one that doesn't fit. **`checkAnswer` also checks `const`, number
+    bounds, `$ref`, `oneOf`, `allOf` and `additionalProperties` schemas**, so an answer that passed before may be asked for again.
+  - Codex: a null the schema allows stays, optional `anyOf` and nested schemas get a valid strict form, and `effort` is
+    passed on. A request's own `effort` counts for Claude Code too.
+  - Costs: Haiku's prices for prompts over 100,000 tokens, the prices of older models (a fallback's), and models that
+    declined before the fallback, when billed. `costOf` is for one request; `costByModel` for sums. Errors have `costUsd`.
+  - `runToolLoop`: a full context window is `cut_off`, not `done`; the signal is `stopped` during a request too; an error
+    from the app's own functions keeps its message; `turns` is the number of answers, however the loop ended.
+  - `status()` on the API looks where the login is on Windows, and in `ANTHROPIC_CONFIG_DIR`.
+- Types: `BACKENDS`, `CLIS`, `onPath`, and the codes `busy` and `passkey_*`.
+
 ## 0.8.0
 
 - `keeperkit/mcp`: `createMcp({ name, version, instructions, tools })`, an MCP server for an app's own tools without

@@ -3,7 +3,16 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type ErrorCode = 'not_installed' | 'not_signed_in' | 'refused' | 'cut_off' | 'bad_answer' | 'timeout' | 'failed';
 export class LlmError extends Error { code: ErrorCode; status?: number; costUsd?: number; /** bad_answer: what did not fit the schema. */ problems?: string[]; usage?: Usage; model?: string; constructor(code: ErrorCode, message: string, extra?: object) }
 
-export interface Usage { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; web_search_requests?: number; [k: string]: unknown }
+export interface Usage { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; web_search_requests?: number;
+  /** In a sum: the part from requests with a prompt over 100,000 tokens, which some models price apart. */
+  long_prompt?: Usage; [k: string]: unknown }
+/** What each backend is: its names, whether it holds an answer to the schema itself, whether it takes images. */
+export interface BackendInfo { label: string; short: string; holdsSchema: boolean; images: boolean; models?: string[]; recommended?: string }
+export const BACKENDS: Record<Backend, BackendInfo>;
+/** The command-line backends, with their default command and how to install them. */
+export const CLIS: Record<'claude-code' | 'codex' | 'gemini' | 'command', BackendInfo & { command: string; install: string; signIn(options: LlmOptions): string; [k: string]: unknown }>;
+/** Whether a command can be found: a path that exists, or a name on PATH. */
+export function onPath(command: string): boolean;
 export type JsonSchema = Record<string, unknown>;
 export interface Image { mediaType: string; data?: string; buffer?: Uint8Array }
 
@@ -29,24 +38,27 @@ export function createLlm(options?: LlmOptions): Llm;
 
 export const DEFAULT_MODEL: string;
 export const EFFORTS: Effort[];
-export const MODELS: Record<string, { alias: string; label: string; prices: [number, number, number, number]; fallback: boolean }>;
+export const MODELS: Record<string, { alias: string; label: string; prices: [number, number, number, number]; long?: [number, number, number, number]; fallback: boolean }>;
 export function resolveModel(name: string): string;
 export function aliasOf(id: string): string;
 export function modelInfo(id: string): (typeof MODELS)[string] | null;
 export function hasFallback(id: string): boolean;
+/** USD for one request's usage; for usage summed over requests, costByModel. */
 export function costOf(usage: Usage, model?: string): number;
-export function addUsage(sum: Usage, usage: Usage | null | undefined): Usage;
+export function addUsage(sum: Usage, usage: Usage | null | undefined, model?: string | null): Usage;
 export function costByModel(byModel: Record<string, Usage>): number;
 export function jsonIn(text: unknown): any;
 export function checkAnswer(schema: JsonSchema, value: unknown): string[];
 export function strictSchema(schema: JsonSchema): JsonSchema;
-export function stripNulls<T>(value: T): T;
+/** With the schema, only the nulls it doesn't allow itself. */
+export function stripNulls<T>(value: T, schema?: JsonSchema | null): T;
 export function defaultClient(): Promise<unknown>;
 
 export interface ToolResult { text: string; image?: { mediaType: string; data: string } | null; isError?: boolean }
 export interface Tool { name: string; description: string; input_schema: JsonSchema; run(input: any, ctx: { call: any; turn: number; messages: any[] }): string | ToolResult | Promise<string | ToolResult> }
 export interface LoopResult {
   outcome: 'finished' | 'done' | 'stopped' | 'refused' | 'cut_off' | 'max_turns' | 'error';
+  /** turns: how many answers the model gave. */
   error: string | null; messages: any[]; usage: Usage; byModel: Record<string, Usage>; costUsd: number; lastText: string; turns: number;
 }
 export const CONTEXT_CLEARING: { trigger: number; keep: number; clearAtLeast: number };

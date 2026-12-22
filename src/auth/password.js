@@ -5,8 +5,8 @@ import crypto from 'node:crypto';
 
 export const SCRYPT = { N: 2 ** 15, r: 8, p: 1 };
 
-const scrypt = (secret, salt, { N, r, p }) => new Promise((resolve, reject) =>
-  crypto.scrypt(secret, salt, 32, { N, r, p, maxmem: 128 * N * r * 2 }, (e, key) => (e ? reject(e) : resolve(key))));
+const scrypt = (secret, salt, { N, r, p }, length = 32) => new Promise((resolve, reject) =>
+  crypto.scrypt(secret, salt, length, { N, r, p, maxmem: 128 * N * r * 2 }, (e, key) => (e ? reject(e) : resolve(key))));
 
 /** The hash of a password (normalized to NFC first). */
 export async function hashPassword(password, params = SCRYPT) {
@@ -31,8 +31,8 @@ export function parseHash(hash) {
 export async function checkPassword(password, hash) {
   const h = parseHash(hash);
   if (!h) return false;
-  const key = await scrypt(String(password ?? '').normalize('NFC'), h.salt, h);
-  return key.length === h.key.length && crypto.timingSafeEqual(key, h.key);
+  const key = await scrypt(String(password ?? '').normalize('NFC'), h.salt, h, h.key.length);   // some apps' keys were 64 bytes
+  return crypto.timingSafeEqual(key, h.key);
 }
 
 /** Whether a hash was made with weaker settings than today's, so it's worth making again at the next sign-in. */

@@ -75,7 +75,11 @@ export function createLlm(options = {}) {
     const retries = req.retries ?? 1;
     let cost = 0, prompt = req.prompt, problems = [];
     for (let tries = 1; ; tries++) {
-      const r = await run(s, { ...base, prompt }, calls++);
+      let r;
+      try { r = await run(s, { ...base, prompt }, calls++); } catch (e) {
+        if (cost && e instanceof LlmError) e.costUsd = cost + (e.costUsd || 0);   // the tries before it cost too
+        throw e;
+      }
       cost += r.cost || 0;
       problems = req.schema ? (r.data ? checkAnswer(req.schema, r.data) : ['there was no JSON object']) : [];
       if (!problems.length) return { data: r.data, text: r.text, model: r.model, usage: r.usage, costUsd: cost, tries };

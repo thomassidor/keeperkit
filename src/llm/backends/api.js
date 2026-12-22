@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { costOf } from '../cost.js';
+import { billedAttempts, costOf } from '../cost.js';
 import { LlmError } from '../errors.js';
 import { DEFAULT_MODEL, hasFallback, resolveModel } from '../models.js';
 
@@ -60,20 +60,24 @@ export async function runApi(s, req) {
   let response;
   try { response = await client.beta.messages.stream(params, { signal: req.signal }).finalMessage(); } catch (e) { throw apiError(e); }
   const used = response.model || model;
-  const extra = { usage: response.usage, model: used, cost: costOf(response.usage || {}, used) };
+  const cost = billedAttempts(response, model).reduce((sum, a) => sum + costOf(a.usage, a.model), 0);
+  const extra = { usage: response.usage, model: used, costUsd: cost };
   if (response.stop_reason === 'refusal') throw new LlmError('refused', `The model declined${response.stop_details?.explanation ? `: ${response.stop_details.explanation}` : '.'}`, extra);
   if (response.stop_reason === 'max_tokens') throw new LlmError('cut_off', 'The answer was cut off (max_tokens).', extra);
+  if (response.stop_reason === 'model_context_window_exceeded') throw new LlmError('cut_off', 'The answer was cut off: the context window is full.', extra);
   const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
   let data = null;
   if (req.schema) {
-    try { data = JSON.parse(text); } catch { throw new LlmError('bad_answer', 'The answer was not JSON.', extra); }
+    try { data = JSON.parse(text); } catch { /* null: index.js asks once more */ }
   }
-  return { data, text, ...extra };
+  return { data, text, cost, usage: response.usage, model: used };
 }
 
 /** Whether the SDK will find credentials: a key or token in the environment, or a profile from `ant auth login`. */
 export function apiStatus() {
+  const dir = process.env.ANTHROPIC_CONFIG_DIR
+    || (process.platform === 'win32' ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Anthropic') : path.join(os.homedir(), '.config', 'anthropic'));
   const has = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE
-    || fs.existsSync(path.join(os.homedir(), '.config', 'anthropic')));
+    || fs.existsSync(dir));
   return Promise.resolve({ loggedIn: has, who: has ? '' : null });
 }
