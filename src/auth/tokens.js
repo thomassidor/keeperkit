@@ -102,26 +102,31 @@ export function createTokens(db, { kinds, table = 'tokens', touchEveryMs = 60e3,
     return { token, info: view(st.byId.get(id)) };
   }
 
+  // a scope that was given but is undefined (a typo in the app) fits no token, rather than every one
+  const fits = (t, options) => !('scope' in options) || t.scope === options.scope;
   const shaped = (token, kind) => typeof token === 'string' && token.startsWith(kindOf(kind).prefix) && token.length < 200;
 
   /**
    * The token's info, or null: unknown, of another kind or scope, revoked, expired or used up. Stamps when it
-   * was last used (at most every touchEveryMs, a minute). A scope given must be the token's.
+   * was last used (at most every touchEveryMs, a minute). A scope given must be the token's: one that is undefined is
+   * no token's. Leave it out for any scope.
    */
-  function find(token, { kind, scope } = {}) {
+  function find(token, options = {}) {
+    const { kind } = options;
     if (!shaped(token, kind)) return null;
     const t = st.byHash.get(sha(token), kind, iso());
-    if (!t || (scope !== undefined && t.scope !== scope)) return null;
+    if (!t || !fits(t, options)) return null;
     if (!t.last_used_at || now() - Date.parse(t.last_used_at) > touchEveryMs) { t.last_used_at = iso(); st.touch.run(t.last_used_at, t.id); }
     return view(t);
   }
 
   /** One use of a token with uses left (an enrollment token, say), or null. Two requests can't use the last one twice. */
-  function consume(token, { kind, scope } = {}) {
+  function consume(token, options = {}) {
+    const { kind } = options;
     if (!shaped(token, kind)) return null;
     const h = sha(token), at = iso();
     const t = st.byHash.get(h, kind, at);
-    if (!t || (scope !== undefined && t.scope !== scope)) return null;
+    if (!t || !fits(t, options)) return null;
     if (!Number(st.consume.run(at, h, kind, at).changes)) return null;
     return view(st.byId.get(t.id));
   }

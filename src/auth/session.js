@@ -1,5 +1,6 @@
 // Signed session cookies: "<subject>.<expiry ms>.<version>.<signature>", the signature an HMAC-SHA256 of the
-// rest with the app's secret. Nothing is kept on the server, so a restart signs no one out. The version is
+// rest with the app's secret. A renewed one also says when the person signed in, after the version (issue's
+// `start`). Nothing is kept on the server, so a restart signs no one out. The version is
 // the user's session version: bump it (a new password or code, a user turned off) and every cookie issued
 // before stops working. Checking it, and that the user may still sign in, is the caller's part (users.js
 // does both).
@@ -48,26 +49,30 @@ export function createSessions({ secret, cookieName = 'session', days = 30, same
   const sign = (s) => crypto.createHmac('sha256', String(secret)).update(s).digest('base64url');
   const secure = (req) => isSecure(req, { trustProxy });
 
-  /** The Set-Cookie value for a new session. `days` here overrides the default for this cookie. */
-  function issue(req, { subject, version = 0, days: d = days }) {
+  /**
+   * The Set-Cookie value for a new session. `days` here overrides the default for this cookie. When it renews one,
+   * `start` is when that one began (ms), for read() to give back: a renewal can then stop at a longest age.
+   */
+  function issue(req, { subject, version = 0, days: d = days, start = null }) {
     if (!SUBJECT.test(String(subject))) throw new Error('A session subject is letters, digits, "_" and "-" only.');
     const exp = Math.round(Date.now() + d * 864e5);   // whole: a "." would split the cookie
-    const body = `${subject}.${exp}.${Number(version) || 0}`;
+    const body = `${subject}.${exp}.${Number(version) || 0}${start == null ? '' : `.${Math.round(start)}`}`;
     return cookie(cookieName, `${body}.${sign(body)}`, { maxAge: d * 86400, sameSite, secure: secure(req) });
   }
 
-  /** { subject, version, expires } from a valid, unexpired cookie, else null. */
+  /** { subject, version, expires, start } from a valid, unexpired cookie, else null. start: null in one never renewed. */
   function read(req) {
     const raw = parseCookies(req)[cookieName];
     if (!raw) return null;
     const parts = raw.split('.');
-    if (parts.length !== 4) return null;
-    const [subject, exp, version, sig] = parts;
+    if (parts.length !== 4 && parts.length !== 5) return null;
+    const sig = parts.pop();
+    const [subject, exp, version, start = null] = parts;
     // compared as bytes of equal length: timingSafeEqual throws otherwise
-    const got = Buffer.from(sig, 'utf8'), want = Buffer.from(sign(`${subject}.${exp}.${version}`), 'utf8');
+    const got = Buffer.from(sig, 'utf8'), want = Buffer.from(sign(parts.join('.')), 'utf8');
     if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return null;
     if (!(Number(exp) >= Date.now()) || !SUBJECT.test(subject) || !/^\d+$/.test(version)) return null;
-    return { subject, version: Number(version), expires: Number(exp) };
+    return { subject, version: Number(version), expires: Number(exp), start: start === null ? null : Number(start) };
   }
 
   /** The Set-Cookie value that removes the cookie. */

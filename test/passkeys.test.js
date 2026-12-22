@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import * as webauthn from '../src/auth/webauthn.js';
+import { createPasskeyStore } from '../src/auth/passkeys.js';
 import { createUsers, newSecret } from '../src/auth/index.js';
 
 // A tiny CBOR encoder, for building what an authenticator sends.
@@ -171,6 +172,73 @@ test('createUsers: a challenge is for its user, and passkeys need https', async 
   assert.throws(() => users.signInOptions({ origin: 'http://family.example' }), /https/);
   assert.ok(users.signInOptions({ origin: 'http://localhost:3000' }));
   assert.equal(createUsers(new DatabaseSync(':memory:'), { secret: newSecret() }).signIn, undefined, 'only when asked for');
+});
+
+test('a flood of sign-ins started keeps no one out: their challenges are signed, not kept', async () => {
+  const { users, user } = await setup();
+  const a = authenticator('es256', { rpId: 'family.example' });
+  const adding = users.registrationOptions(user.id, { origin: ORIGIN });
+  const mine = users.signInOptions({ origin: ORIGIN });
+  for (let i = 0; i < 3000; i++) users.signInOptions({ origin: ORIGIN });
+  assert.ok(users.register(user.id, a.create(adding.challenge, ORIGIN, { userHandle: adding.user.id }), { origin: ORIGIN }));
+  assert.equal(users.signIn(a.get(mine.challenge, ORIGIN), { origin: ORIGIN }).id, user.id);
+});
+
+test('a challenge to sign in: only one of ours, for 5 minutes, and never one for adding a passkey', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES (1, 'Ada')");
+  let t = Date.parse('2026-12-22T12:00:00Z'), on = true;
+  const hooks = { user: (id) => (on ? db.prepare('SELECT * FROM users WHERE id = ?').get(id) : null), seen: (u) => u };
+  const store = createPasskeyStore(db, { hooks, now: () => t });
+  const a = authenticator('es256', { rpId: 'family.example' });
+  const o = store.registrationOptions(1, { origin: ORIGIN });
+  store.register(1, a.create(o.challenge, ORIGIN, { userHandle: o.user.id }), { origin: ORIGIN });
+  const start = () => store.signInOptions({ origin: ORIGIN }).challenge;
+  const sign = (challenge) => store.signIn(a.get(challenge, ORIGIN), { origin: ORIGIN });
+  const expired = { code: 'passkey_expired', status: 400 };
+
+  const late = start();
+  t += 5 * 60e3 - 1;
+  assert.ok(sign(late));
+  const tooLate = start();
+  t += 5 * 60e3;
+  assert.throws(() => sign(tooLate), expired);
+
+  const c = start(), b = Buffer.from(c, 'base64url');
+  assert.notEqual(c, start());
+  b.writeUIntBE(t + 864e5, 0, 6);
+  assert.throws(() => sign(b.toString('base64url')), expired, 'its end is signed');
+  for (const bad of ['', 'x', webauthn.b64u(crypto.randomBytes(56)), `${c}=`, 7, null]) assert.throws(() => sign(bad), expired);
+  assert.throws(() => sign(store.registrationOptions(1, { origin: ORIGIN }).challenge), expired);
+  const other = createPasskeyStore(db, { hooks, now: () => t });
+  assert.throws(() => other.signIn(a.get(c, ORIGIN), { origin: ORIGIN }), expired, 'from before a restart');
+
+  // what signed is spent, even when the user was off then
+  const signed = a.get(c, ORIGIN);
+  on = false;
+  assert.equal(store.signIn(signed, { origin: ORIGIN }), null);
+  on = true;
+  assert.throws(() => store.signIn(signed, { origin: ORIGIN }), expired);
+});
+
+test('setPassword keeps the passkeys, and removes them when asked', async () => {
+  const { users, user } = await setup();
+  const { user: bo } = await users.add({ name: 'Bo', login: 'bo', password: 'a long password' });
+  const a = authenticator('es256', { rpId: 'family.example' }), b = authenticator('es256', { rpId: 'family.example' });
+  add(users, user.id, a); add(users, bo.id, b);
+  const sign = (x) => users.signIn(x.get(users.signInOptions({ origin: ORIGIN }).challenge, ORIGIN), { origin: ORIGIN });
+  await users.setPassword(user.id, 'another password');
+  assert.ok(sign(a), 'kept by default');
+  await assert.rejects(users.setPassword(user.id, 'short', { removePasskeys: true }), { code: 'password_too_short' });
+  assert.ok(sign(a), 'a password that is refused removes nothing');
+  await users.setPassword(user.id, 'yet another password', { removePasskeys: true });
+  assert.equal(sign(a), null);
+  assert.deepEqual(users.listPasskeys(user.id), []);
+  assert.ok(sign(b), "only that user's");
+  assert.equal(users.removePasskeys(bo.id), 1);
+  const without = createUsers(new DatabaseSync(':memory:'), { secret: newSecret() });
+  const { user: cy } = await without.add({ name: 'Cy', login: 'cy', password: 'a long password' });
+  await assert.rejects(without.setPassword(cy.id, 'another password', { removePasskeys: true }), /passkeys/);
 });
 
 test("createUsers: Tallykeeper's passkeys table carries over, with its handles", async () => {

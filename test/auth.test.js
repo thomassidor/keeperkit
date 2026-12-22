@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hashPassword, checkPassword, needsRehash, parseHash, makeCode, normalizeCode, createSessions, newSecret, loadSecret, createLimiter, createUsers } from '../src/auth/index.js';
+import { hashPassword, checkPassword, needsRehash, parseHash, makeCode, normalizeCode, createSessions, createStoredSessions, newSecret, loadSecret, createLimiter, createUsers } from '../src/auth/index.js';
 
 const req = (cookie = '', extra = {}) => ({ headers: { cookie, ...extra }, socket: {} });
 const cookieOf = (setCookie) => setCookie.split(';')[0];
@@ -317,7 +317,7 @@ test('errors carry a code and what the rule was, for an app that words its own m
   assert.throws(() => users.get(1) && users.update(99, {}), is('no_user', { status: 404 }));
 });
 
-test('renewCookie: a session in use is renewed after a day, so it never ends on a fixed date', async () => {
+test('renewCookie: a session in use is renewed after a day, so it lasts longer than its days', async () => {
   const secret = newSecret();
   const users = createUsers(new DatabaseSync(':memory:'), { secret, roles, cookieName: 'fam', days: { viewer: 90, admin: 30 } });
   const { code } = await users.add({ name: 'Ada', role: 'admin' });
@@ -327,13 +327,56 @@ test('renewCookie: a session in use is renewed after a day, so it never ends on 
   const [subject, , version] = fresh.split('=')[1].split('.');
   const old = cookieOf(createSessions({ secret, cookieName: 'fam' }).issue(req(), { subject, version: Number(version), days: 28 }));
   const renewed = users.renewCookie(req(old));
-  assert.match(renewed, /^fam=u\d+\.\d+\.\d+\.[\w-]+; .*Max-Age=2592000/);
+  assert.match(renewed, /^fam=u\d+\.\d+\.\d+\.\d+\.[\w-]+; .*Max-Age=2592000/, 'with when they signed in');
   assert.ok(users.fromRequest(req(cookieOf(renewed))));
   assert.equal(users.renewCookie(req(old), { afterDays: 3 }), null);
   assert.equal(users.renewCookie(req('')), null);
   assert.equal(users.renewCookie(req('fam=nonsense')), null);
   users.signOutEverywhere(Number(subject.slice(1)));
   assert.equal(users.renewCookie(req(old)), null, 'a session that ended is not brought back');
+});
+
+for (const kind of ['signed', 'stored']) {
+  test(`renewCookie: a ${kind} session in use ends a year after signing in, or after maxDays`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-22T12:00:00Z') });
+    /** Uses a session every day; how many days it lasted. */
+    const lasts = async (options) => {
+      const secret = newSecret(), db = new DatabaseSync(':memory:');
+      const users = createUsers(db, { secret, cookieName: 'fam', days: 30, ...options, ...(kind === 'stored' ? { sessions: createStoredSessions({ db, cookieName: 'fam' }) } : {}) });
+      const { code } = await users.add({ name: 'Ada' });
+      let jar = cookieOf(users.cookieFor(req(), await users.signInWithCode(code)));
+      for (let day = 0; day < 800; day++) {
+        if (!users.fromRequest(req(jar))) return day;
+        const renewed = users.renewCookie(req(jar), { afterDays: 1 });
+        if (renewed) {
+          jar = cookieOf(renewed);
+          assert.equal(users.renewCookie(req(jar)), null, 'not again at the next request');
+        }
+        t.mock.timers.tick(864e5 + 1000);
+      }
+      return Infinity;
+    };
+    const about = (days, want) => assert.ok(Math.abs(days - want) <= 2, `${days} days, not ${want}`);
+    about(await lasts({}), 365);
+    about(await lasts({ maxDays: 100 }), 100);
+    about(await lasts({ maxDays: 10 }), 10);   // less than days
+    assert.equal(await lasts({ maxDays: null }), Infinity);
+  });
+}
+
+test('a signed cookie from before renewals said when they began still works, and maxDays is checked', () => {
+  const secret = newSecret(), s = createSessions({ secret, cookieName: 'app' });
+  const old = s.issue(req(), { subject: 'u1', version: 3 });
+  assert.match(old, /^app=u1\.\d+\.3\.[\w-]+;/, 'a first cookie is as it was');
+  assert.equal(s.read(req(cookieOf(old))).start, null);
+  const again = cookieOf(s.issue(req(), { subject: 'u1', version: 3, start: 1000 }));
+  assert.equal(s.read(req(again)).start, 1000);
+  assert.equal(s.read(req(again.replace('.1000.', '.9000.'))), null, 'signed too');
+  assert.equal(s.read(req(again.replace('.1000.', '.'))), null);
+  for (const maxDays of [0, -1, 'x', undefined]) {
+    const make = () => createUsers(new DatabaseSync(':memory:'), { secret, maxDays });
+    if (maxDays === undefined) assert.ok(make()); else assert.throws(make, /maxDays/);
+  }
 });
 
 test('loadSecret: made once, kept, and never replaced when the file is broken', () => {
