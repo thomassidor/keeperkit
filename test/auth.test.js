@@ -14,7 +14,7 @@ const cookieOf = (setCookie) => setCookie.split(';')[0];
 
 test('password hashes: made, checked, and older formats still read', async () => {
   const h = await hashPassword('correct horse battery');
-  assert.match(h, /^scrypt:32768:8:1:[\w-]+:[\w-]+$/);
+  assert.match(h, /^scrypt:32768:8:3:[\w-]+:[\w-]+$/);
   assert.equal(h.includes('$'), false);
   assert.equal(await checkPassword('correct horse battery', h), true);
   assert.equal(await checkPassword('wrong', h), false);
@@ -27,7 +27,35 @@ test('password hashes: made, checked, and older formats still read', async () =>
   assert.equal(await checkPassword('pw-in-old-format', old), true);
   assert.equal(needsRehash(old), true, 'N 2^14 is weaker than today');
   assert.equal(needsRehash(h), false);
+  const made = (N, p) => old.replace('$16384$8$1$', `$${N}$8$${p}$`);
+  assert.equal(needsRehash(made(2 ** 15, 1)), true, 'the settings until 0.9.1');
+  assert.equal(needsRehash(made(2 ** 17, 1)), false, 'as strong, with more memory');
   assert.equal(parseHash('scrypt:3:8:1:aaaaaaaaaaaaaaaaaaaaaa:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), null, 'N must be a power of two');
+});
+
+test('a wrong password takes the same work for an old hash, a new one and a name nobody has; an old one is made again', async () => {
+  const db = new DatabaseSync(':memory:');
+  const users = createUsers(db, { secret: newSecret() });
+  const password = 'a long password';
+  const old = { p1: { N: 2 ** 15, r: 8, p: 1 }, n14: { N: 2 ** 14, r: 8, p: 1 } };
+  for (const login of ['new', ...Object.keys(old)]) {
+    const { user } = await users.add({ name: login, login, password });
+    if (old[login]) db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(password, old[login]), user.id);
+  }
+  // the work scrypt did, and the most memory one run took
+  const original = crypto.scrypt;
+  let work = 0, memory = 0;
+  crypto.scrypt = (...a) => { const { N, r, p } = a[3]; work += N * r * p; memory = Math.max(memory, 128 * N * r); return original(...a); };
+  const spent = async (login, pw) => { work = 0; const who = await users.signInWithPassword(login, pw); return { who: who?.name ?? null, work }; };
+  try {
+    const full = 2 ** 15 * 8 * 3;
+    for (const login of ['nobody', 'new', 'p1', 'n14']) assert.deepEqual(await spent(login, 'wrong password'), { who: null, work: full }, login);
+    for (const login of Object.keys(old)) {
+      assert.equal((await spent(login, password)).who, login);
+      assert.deepEqual(await spent(login, password), { who: login, work: full }, 'made again the first time');
+    }
+    assert.equal(memory, 32 * 2 ** 20);
+  } finally { crypto.scrypt = original; }
 });
 
 test('codes: readable, random, and typed in any case or spacing', () => {
@@ -145,7 +173,7 @@ test('users with a login name and password: case-blind login, unique names, reha
   const salt = crypto.randomBytes(16), key = crypto.scryptSync('legacy password!', salt, 32, { N: 2 ** 14, r: 8, p: 1 });
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(`scrypt:16384:8:1:${salt.toString('base64')}:${key.toString('base64')}`, user.id);
   assert.ok(await users.signInWithPassword('bo@example.com', 'legacy password!'));
-  assert.match(db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id).password_hash, /^scrypt:32768:/);
+  assert.match(db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id).password_hash, /^scrypt:32768:8:3:/);
   assert.equal(users.list().length, 1);
 });
 
