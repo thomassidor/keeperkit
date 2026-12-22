@@ -4,13 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 
 // On Windows, find what a command (like "claude") actually is on PATH. An .exe runs without a shell, so arguments
-// (like the JSON schema) arrive untouched. Only .cmd/.bat shims (npm installs) need cmd.exe.
+// (like the JSON schema) arrive untouched. Only .cmd/.bat shims (npm installs) need cmd.exe. A bare name is looked for
+// on PATH only, as on other systems: Windows itself looks in the current folder first, where a file by that name may be
+// anyone's. One that is meant to be there is written with its path (".\tool").
 function resolveCommand(command) {
   if (process.platform !== "win32") return command;
   const exts = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").toLowerCase().split(";").filter(Boolean);
   const hasExt = exts.includes(path.extname(command).toLowerCase());
   const dirs = path.isAbsolute(command) || command.includes("\\") || command.includes("/")
-    ? [""] : [process.cwd(), ...(process.env.PATH || "").split(";").filter(Boolean)];
+    ? [""] : (process.env.PATH || "").split(";").filter(Boolean);
   for (const dir of dirs) {
     for (const ext of hasExt ? [""] : exts) {
       const file = path.resolve(dir, command + ext);
