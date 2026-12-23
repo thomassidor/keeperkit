@@ -15,11 +15,11 @@ No runtime dependencies. ESM without top-level await (so `require()` works on No
 From a tag on GitHub, as its tarball:
 
 ```json
-"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.10.0.tar.gz" }
+"dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.11.0.tar.gz" }
 ```
 
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
-(`github:thomassidor/keeperkit#v0.10.0` works too, but the lockfile then records `git+ssh`, which fails without
+(`github:thomassidor/keeperkit#v0.11.0` works too, but the lockfile then records `git+ssh`, which fails without
 an SSH key.)
 
 For the Claude API backend and the tool loop, the app also installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
@@ -133,8 +133,8 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - **A name nobody has** gets the same answers as one that exists.
   - **Codes** (personal and setup codes) name no account, so pass `null` for the login: only the address counts, and a right code forgets no wrong tries. They are too long to guess (59 bits).
   - **An app without login names** passes a fixed one (`'admin'`). One that checks the password itself gives the user or `true` from the function.
-- **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use lasts longer, up to a year from sign-in (`maxDays`; `null` for no longest age). Then the person signs in
-  again, so a stolen cookie doesn't work forever either.
+- **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use lasts longer, up to a year from sign-in (`maxDays`; `null` for no longest age).
+  Then the person signs in again, so a stolen cookie doesn't work forever either.
 - **The secret** signs the cookies and the code lookups. `loadSecret(file)` reads it, or makes it the first time (mode 0600). A broken file is an error, never replaced: a new secret signs everyone out and makes every personal code stop working.
 - **familykeeper's** users, codes and session cookies carry over unchanged with the same secret and cookie name. The tests show it.
 - **Behind a proxy**, `trustProxy` says which one to believe (X-Forwarded-For, -Proto and -Host):

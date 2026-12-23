@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
-The judgement calls from the security review. An app needs no change for them, but its users and clients may notice the
-ones in bold.
+Sign-in: a session in use ends after a year. And the security review's other judgement calls. An app needs no change for
+them, but its users and clients may notice the ones in bold.
 
 - `keeperkit/auth`:
   - **A session in use ends a year after signing in**: `renewCookie` renews it no further (`createUsers({ maxDays })`, 365;
     `null` for no end, as before). For signed cookies the year counts from the last renewal before this version. A renewed
     cookie also holds when the session began. Older versions don't read it, so going back to one signs those people out.
+    `days` over `maxDays` counts as `maxDays`.
   - `setPassword(id, password, { removePasskeys: true })` and `removePasskeys(userId)`. Without the option a new password
     leaves the passkeys working, as before.
   - Passkeys: starting many sign-ins keeps no one else's out. A challenge to sign in is signed, not kept in memory.
