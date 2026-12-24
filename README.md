@@ -125,7 +125,7 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
   - Users are never deleted, so a change log can always name who made a change (`actor` is `user:<id>`, and `actorName()` gives the name).
 - **The table** (`users` by default) is created if missing, and missing columns are added to an existing one. An app's own columns are left alone and come back in `user.row`, except those in `secretColumns`. It works with `node:sqlite` and with `better-sqlite3`.
 - **Errors** for bad input carry an HTTP `status` and a `code` to word the app's own message by: `no_user`, `name_missing`, `name_too_long` (`max`), `bad_role` (`roles`), `bad_login`, `login_taken`, `login_missing`, `password_too_short` (`min`), `setup_expired` or `busy` (503, too many sign-ins at once). The `message` is English.
-- **Password checks take turns**, so guesses sent all at once (from many addresses) can't run the server out of memory or CPU: 2 at a time, 16 waiting, at most 2 from one `key` (the caller's `limitKey`; without one a check counts only towards the totals). Beyond that `signInWithPassword` throws `busy` (status 503) at once: tell the person to try again in a moment. Nobody is locked out for longer than the queue takes to drain. `checks: createCheckQueue({ running, waiting, perKey })` sets other numbers, and an app that checks passwords itself (`checkPassword`) can use one too; `checks: false` turns the cap off. One check takes 32 MiB and about 0.5 s of one core on a small NAS (Celeron J4125), so the default cap is 64 MiB, two cores and at most about 5 s in the queue there.
+- **Password checks take turns**, so guesses sent all at once (from many addresses) can't run the server out of memory or CPU: 2 at a time, 16 waiting, at most 2 from one `key` (the caller's `limitKey`; without one a check counts only towards the totals). Beyond that `signInWithPassword` throws `busy` (status 503) at once: tell the person to try again in a moment. Nobody is locked out for longer than the queue takes to drain. `checks: createCheckQueue({ running, waiting, perKey })` sets other numbers, and an app that checks passwords itself (`checkPassword`) can use one too; `checks: false` turns the cap off. One check takes 32 MiB and about 0.5 s of one core on a small home server, so the default cap is 64 MiB, two cores and at most about 5 s in the queue there.
 - **Guessing is limited** by `createSignInLimit`, by address and by account:
   - **An address** waits 1 s, 2 s, 4 s … after each wrong try, and after 10 in 15 minutes for those to end. A right sign-in forgets only the wrong tries at that same account, so an account of one's own gives no fresh tries at another.
   - **An account** has 20 wrong tries, wherever they come from, and gets one back every 30 seconds (`accountTries`, `accountEveryMs`). Beyond that a try waits for the next one: guessing is slowed to 120 an hour, and the account is never locked. One address can't use that up, as its own limit stops it first (keep `accountTries` above `max`).
@@ -156,7 +156,7 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
     (null in a cookie never renewed, which began `days` before it `expires`).
   - `createLimiter` for the wait after wrong tries at something else than signing in.
   - `createCheckQueue` for the cap on password checks.
-- **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument.
+- **`npx keeperkit password`** prints a password's hash for an app's config. It reads the password at a prompt or one line on stdin, never as an argument. Run it only in the folder of an app that has keeperkit installed: `keeperkit` on npm is another project, and elsewhere `npx` would fetch that one.
 
 ### Moving an app to 0.10.0
 
@@ -201,7 +201,7 @@ res.setHeader('Set-Cookie', [users.cookieFor(req, who), ...cookies]);
 
 **3. Password hashes** take more work: scrypt with p=3, where p was 1.
 
-- **Time:** a check takes three times as long, about 0.5 s on a small NAS (Celeron J4125), was 0.18. With the queue full, a
+- **Time:** a check takes three times as long, about 0.5 s on a small home server, was 0.18. With the queue full, a
   sign-in there can take about 5 s, so a time limit on the sign-in request, in the app or its proxy, should be 10 s or more.
 - **Memory:** the same as before, 32 MiB a check and 64 MiB for the two that run at once. A container's limit needs no change.
 - **Hashes in the users table** keep working, and each is made again at that person's next right sign-in.
@@ -418,35 +418,6 @@ npm test
 ```
 
 The tests need no network, account or key. `test/fake-cli.js` stands in for the CLIs, and a scripted object stands in for the Anthropic client.
-
-## Moving the apps over
-
-Every app with a sign-in moves to keeperkit.
-
-Tallykeeper and Panelkeeper were reviewed before anything is built for them (December 2026). keeperkit only takes on
-what any app would want; where an app's choice was a workaround for something else, the app changes instead.
-
-1. **Shelfkeeper** started on it, and is on 0.9.0 (shelfkeeper#6, #17: the cap on password checks, by address; #20).
-2. **Feedbackkeeper** is on 0.9.0 (feedbackkeeper#22, #23, #25): the password check, sessions, the limiter (`limitKey`), the cap on password checks and `requestRefusal()`. It keeps its one shared password, its own renewal (it has no users table) and its own `data/session-key.json`, which also holds the version **Log out** moves on.
-3. **Familykeeper** is on 0.9.0 (familykeeper#81): sign-in (familykeeper#64, #67, and the cap on password checks in #76) and its calls to Claude (familykeeper#75): places, photo dating and the planner through `llm.ask()` with zod schemas, the API research runner through `runToolLoop()`, prices from `keeperkit/llm`, and research from Claude anywhere through `keeperkit/mcp` and `keeperkit/oauth` (familykeeper#77).
-4. **Tallykeeper** is on 0.9.0 (tallykeeper#15, #16): `createUsers` with stored sessions (`__Host-tk_session`,
-   `SameSite=Strict`), passkeys and the cap on password checks; its API tokens, share links and live feeds are kinds of
-   `createTokens`. Its migration 17 kept users, passwords, passkeys (with their `tk-user-<id>` handles) and token
-   hashes; everyone signed in once more. The first admin comes from `ensureAdmin` (a setup code in the log), not
-   `TK_ADMIN_PASSWORD_HASH`. Removing a site revokes its links, since SQLite can give its id to a new one. The visitor
-   hash still reads the address its own way; only the login limit uses `limitKey`.
-5. **Panelkeeper** is on 0.9.0 (panelkeeper#76, its Decision 39; #79). One admin, from `PK_ADMIN_PASSWORD_HASH`, now a
-   scrypt hash from `hash-password` (the same as `keeperkit password`); an argon2id one still works, with a warning at
-   start, until a later release. The login is `checkPassword`, the limiter (`limitKey` with `PK_TRUST_PROXY`) and the
-   cap, which replaced its logins taking turns (Decision 25). Sessions are `createStoredSessions({ onEnd })` without a
-   db: a restart signs the admin out, and a session's end closes its streams. Changes need the `Origin` of
-   `PK_PUBLIC_URL` or `checkRequest(request.raw, { requireOrigin: true, trustProxy })`. API tokens and enrollment tokens
-   are kinds of `createTokens` (`enroll` with the platform as its scope); its migration 4 copied both tables by their
-   hashes, so Homey's tokens and open setup codes kept working. Device secrets stay its own, now kept as their SHA-256
-   (Decision 30): an argon2 one is checked once more, through a `createCheckQueue`, and replaced at the next connect.
-   The maintenance PIN and RTSP tickets stay its own too.
-6. **New apps** start on it.
-7. **Widgetkeeper** stays as it is: it's a Homey app, with sessions in the URL and secrets in Homey's settings.
 
 ## License
 

@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 
 // One of the settings OWASP's Password Storage Cheat Sheet counts as equal (read December 2026): N 2^17 with p 1, 2^16
 // with 2, 2^15 with 3, 2^14 with 5. This one takes 32 MiB a check, where 2^17 takes 128, so checks at the same time
-// fit on a small server. About 0.5 s on a Celeron J4125 NAS (2^17: 0.7 s).
+// fit on a small server, where one takes about 0.5 s (2^17: 0.7 s).
 export const SCRYPT = { N: 2 ** 15, r: 8, p: 3 };
 
 const scrypt = (secret, salt, { N, r, p }, length = 32) => new Promise((resolve, reject) =>
