@@ -46,7 +46,7 @@ Sign-in: a limit on guessing at each account, and stronger password hashes. What
 - **Stronger password hashes**: scrypt with N=2^15, r=8, p=3 (p was 1), one of the settings OWASP advises.
   - Every hash made before keeps working. `createUsers` makes it again at the person's next right sign-in. **A hash in an
     app's config stays as it is** until someone makes a new one with `npx keeperkit password`.
-  - A check takes three times as long (0.5 s on a Celeron J4125 NAS, was 0.18) and the same 32 MiB. The cap stays at 2 at
+  - A check takes three times as long (0.5 s on a small home server, was 0.18) and the same 32 MiB. The cap stays at 2 at
     a time and 16 waiting, so a flood takes no more CPU or memory than before, but a full queue takes longer to drain
     (4.6 s there, was 1.7).
   - A wrong password for an old hash takes as long as a login name nobody has, so the time doesn't tell which accounts
