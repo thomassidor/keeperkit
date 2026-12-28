@@ -15,9 +15,17 @@
 //   })
 //   r.outcome: finished | done (answered without a tool call) | stopped (shouldStop, or the signal) | refused |
 //   cut_off (max_tokens, or a full context window) | max_turns | error; r.turns: the answers the model gave
+//   r.errorCode: with the outcome "error", an LlmError code (errors.js)
+//
+// With backend: 'fake' a script stands in for the model (backends/fake-loop.js). The options that shape the API's
+// requests (client, messages, serverTools, maxTokens, tokenBudget, contextClearing, cache, fallback, request) are
+// for the API only, and are refused there.
 import { addUsage, billedAttempts, costByModel } from './cost.js';
 import { defaultClient, apiError, FALLBACK_BETA } from './backends/api.js';
+import { runFakeLoop } from './backends/fake-loop.js';
+import { LlmError } from './errors.js';
 import { DEFAULT_MODEL, hasFallback, resolveModel } from './models.js';
+import { asResult, checkTools } from './tool-call.js';
 
 export const CONTEXT_CLEARING = { trigger: 100000, keep: 4, clearAtLeast: 30000 };
 
@@ -37,9 +45,20 @@ export function loopOptions(model, { effort = 'high', tokenBudget = 0, contextCl
   };
 }
 
-const asResult = (r) => (typeof r === 'string' ? { text: r } : { text: String(r?.text ?? ''), image: r?.image || null, isError: Boolean(r?.isError) });
+const LOOPS = { fake: runFakeLoop };
+const API_ONLY = ['client', 'messages', 'serverTools', 'maxTokens', 'tokenBudget', 'contextClearing', 'cache', 'fallback', 'request'];
 
-export async function runToolLoop({
+export async function runToolLoop(options = {}) {
+  const backend = options.backend ?? 'api';
+  if (backend === 'api') return runApiLoop(options);
+  if (!Object.hasOwn(LOOPS, backend)) throw new Error(`runToolLoop has no "${backend}" backend: one of api, ${Object.keys(LOOPS).join(', ')}.`);
+  const given = API_ONLY.filter((k) => options[k] !== undefined);
+  if (given.length) throw new Error(`runToolLoop: ${given.join(', ')} ${given.length > 1 ? 'are' : 'is'} for the Claude API only, not for the "${backend}" backend.`);
+  checkTools(options.tools || []);
+  return LOOPS[backend](options);
+}
+
+async function runApiLoop({
   client = null, model = DEFAULT_MODEL, system = undefined, prompt = null, messages = null, tools = [], serverTools = [],
   effort = 'high', maxTokens = 32000, maxTurns = 250, tokenBudget = 0, contextClearing = CONTEXT_CLEARING, fallback = true, cache = true,
   isFinished = () => false, shouldStop = () => null, onTurn = () => {}, signal = undefined, request = {},
@@ -51,7 +70,7 @@ export async function runToolLoop({
   const apiTools = [...tools.map(({ run: _run, ...t }) => t), ...serverTools];
   const options = loopOptions(model, { effort, tokenBudget, contextClearing, fallback });
   const usage = {}, byModel = {};
-  let outcome = null, error = null, lastText = '', turn = 0, answers = 0;
+  let outcome = null, error = null, errorCode = null, lastText = '', turn = 0, answers = 0;
   const costUsd = () => costByModel(byModel);
 
   try {
@@ -114,6 +133,7 @@ export async function runToolLoop({
   } catch (e) {
     outcome = 'error';
     error = e?.message || String(e);   // the API's (apiError), or one of the app's own functions'
+    errorCode = e instanceof LlmError ? e.code : 'failed';
   }
-  return { outcome, error, messages: msgs, usage, byModel, costUsd: costUsd(), lastText, turns: answers };
+  return { outcome, error, errorCode, messages: msgs, usage, byModel, costUsd: costUsd(), lastText, turns: answers };
 }
