@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.12.0
+
+The tool loop runs on the Claude Code CLI too, on the user's own Claude plan. An app needs no change: without `backend`,
+`runToolLoop` works as before.
+
+- `keeperkit/llm`:
+  - `runToolLoop({ backend: 'claude-code' })`: the CLI runs the loop on its own login and reaches only the app's tools,
+    over an MCP server on `127.0.0.1` that lasts as long as the run. `isFinished`, `shouldStop`, `onTurn`, `signal`,
+    `maxTurns` and the outcomes work as on the API. The run ends as an `error` if the CLI offers a tool that isn't the
+    app's. However it ends, the CLI is ended, the server closed and its files deleted. New options: `command`,
+    `configDir`, `ignoreApiKeys`, `timeoutSeconds`, `toolTimeoutSeconds`, `concurrency` and `name`. What only the API has
+    (`serverTools`, `tokenBudget`, `messages` and the like) is refused by name. Tested with Claude Code 2.1.358.
+  - `runToolLoop({ backend: 'fake', script })`: the loop on a script of answers, for tests and demos. The tools really
+    run.
+  - The loop's result has `errorCode` (an `LlmError` code when the outcome is `error`, else null), on every backend. On
+    `claude-code` and `fake` also `rateLimit`: the plan's limits as the CLI last reported them. On `claude-code` also
+    `cliVersion`.
+  - A new error code, `usage_limit`: Claude Code's plan limit is reached, or the account is out of credit. `ask()` on
+    `claude-code` throws it too, where it threw `failed` or `not_signed_in` before.
+  - `ignoreApiKeys` for `claude-code`: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` in the environment are left out, so
+    the CLI uses its plan login.
+  - A CLI that is stopped (a timeout, the signal) is ended together with what it started. On Windows a CLI behind a
+    `.cmd` could live on before.
+- `keeperkit/mcp`: a tool gets what the client sent along with the call (`_meta`) as `ctx.meta`.
+- CI also runs on macOS.
+
 ## 0.11.0
 
 Sign-in: a session in use ends after a year. And the security review's other judgement calls. An app needs no change for
