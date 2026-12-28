@@ -96,7 +96,8 @@ export function createMcp({ name, version = '0.0.0', title, instructions, tools 
           const tool = listOf(ctx).find((t) => t.name === params.name);
           if (!tool) return isRequest ? rpcError(id, -32602, `Unknown tool: ${params.name}`) : null;
           let result;
-          try { result = toResult(await tool.run(params.arguments || {}, ctx)); } catch (e) {
+          // what the client sent along with the call (Claude Code: the model's own id for it), as ctx.meta
+          try { result = toResult(await tool.run(params.arguments || {}, params._meta ? { ...ctx, meta: params._meta } : ctx)); } catch (e) {
             onError?.(e, { tool: tool.name, ctx });
             result = { content: [{ type: 'text', text: e?.message || String(e) }], isError: true };
           }

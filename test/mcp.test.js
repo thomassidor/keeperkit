@@ -38,6 +38,11 @@ test('initialize, tools/list and tools/call', async () => {
     { type: 'text', text: 'ada on 2025-11-25' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }]);
   assert.deepEqual((await call('boom', {})).result, { content: [{ type: 'text', text: 'No archive answers.' }], isError: true });
   assert.deepEqual((await call('raw', {})).result, { content: [{ type: 'text', text: 'as is' }], isError: false });
+  // what the client sends along with a call reaches the tool as ctx.meta
+  const seen = createMcp({ name: 'demo', version: '1.0.0', tools: [{ name: 'meta', run: (_args, ctx) => JSON.stringify([ctx.meta ?? null, ctx.user]) }] });
+  const withMeta = (meta) => seen.handleMessage({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'meta', ...(meta ? { _meta: meta } : {}) } }, { user: 'ada' });
+  assert.equal((await withMeta({ 'claudecode/toolUseId': 'toolu_1' })).result.content[0].text, '[{"claudecode/toolUseId":"toolu_1"},"ada"]');
+  assert.equal((await withMeta()).result.content[0].text, '[null,"ada"]');
   assert.equal((await call('nope', {})).error.code, -32602);
 
   assert.equal(await mcp.handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
