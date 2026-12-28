@@ -57,20 +57,44 @@ export function stripNulls<T>(value: T, schema?: JsonSchema | null): T;
 export function defaultClient(): Promise<unknown>;
 
 export interface ToolResult { text: string; image?: { mediaType: string; data: string } | null; isError?: boolean }
-export interface Tool { name: string; description: string; input_schema: JsonSchema; run(input: any, ctx: { call: any; turn: number; messages: any[] }): string | ToolResult | Promise<string | ToolResult> }
+export interface Tool {
+  name: string; description: string; input_schema: JsonSchema;
+  /** ctx.signal (not on the api backend) fires when the run has ended, or the caller has given up on this call. */
+  run(input: any, ctx: { call: any; turn: number; messages: any[]; signal?: AbortSignal }): string | ToolResult | Promise<string | ToolResult>;
+}
 export interface LoopResult {
   outcome: 'finished' | 'done' | 'stopped' | 'refused' | 'cut_off' | 'max_turns' | 'error';
-  /** turns: how many answers the model gave. */
-  error: string | null; messages: any[]; usage: Usage; byModel: Record<string, Usage>; costUsd: number; lastText: string; turns: number;
+  /** turns: how many answers the model gave. errorCode: with the outcome "error", what kind; null otherwise. */
+  error: string | null; errorCode: ErrorCode | null; messages: any[]; usage: Usage; byModel: Record<string, Usage>; costUsd: number; lastText: string; turns: number;
+  /** Not on the api backend: the plan's limits as Claude Code last reported them (its rate_limit_info), or null. */
+  rateLimit?: Record<string, unknown> | null;
 }
+/** One answer of the scripted model (backend "fake"). */
+export interface FakeStep {
+  text?: string; calls?: { name: string; input?: Record<string, unknown>; id?: string }[]; usage?: Usage;
+  stop?: 'refusal' | 'max_tokens' | 'model_context_window_exceeded'; rateLimit?: Record<string, unknown>;
+  /** Ends the run as a failing CLI would, with this code. */
+  error?: ErrorCode | true; message?: string;
+}
+export type FakeScript = (FakeStep | null)[] | ((state: { turn: number; results: { id: string; name: string; input: any; text: string; isError: boolean }[]; messages: any[] }) => FakeStep | null | undefined | Promise<FakeStep | null | undefined>);
 export const CONTEXT_CLEARING: { trigger: number; keep: number; clearAtLeast: number };
 export function loopOptions(model: string, options?: { effort?: Effort; tokenBudget?: number; contextClearing?: Partial<typeof CONTEXT_CLEARING> | false; fallback?: boolean }): Record<string, unknown>;
 export function runToolLoop(options: {
+  /**
+   * 'api' (default), or 'fake': a script for the model, with the tools really run. On 'fake', client, messages, serverTools,
+   * maxTokens, tokenBudget, contextClearing, cache, fallback and request are refused, the input of each call is checked
+   * against the tool's input_schema, and shouldStop runs before each tool call.
+   */
+  backend?: 'api' | 'fake';
+  /** fake: what the model answers, turn by turn. */
+  script?: FakeScript;
+  /** fake: how many tools may run at the same time (1). */
+  concurrency?: number;
   client?: unknown; model?: string; system?: string | unknown[]; prompt?: string | unknown[]; messages?: any[];
   tools?: Tool[]; serverTools?: Record<string, unknown>[]; effort?: Effort; maxTokens?: number; maxTurns?: number; tokenBudget?: number;
   contextClearing?: Partial<typeof CONTEXT_CLEARING> | false; fallback?: boolean; cache?: boolean;
   isFinished?(call: any, result: ToolResult): boolean | Promise<boolean>;
   shouldStop?(state: { turn: number; costUsd: number; usage: Usage; messages: any[] }): string | null | undefined | Promise<string | null | undefined>;
-  onTurn?(state: { turn: number; response: any; messages: any[]; usage: Usage; costUsd: number }): void | Promise<void>;
+  onTurn?(state: { turn: number; response: any; messages: any[]; usage: Usage; costUsd: number; rateLimit?: Record<string, unknown> | null }): void | Promise<void>;
   signal?: AbortSignal; request?: Record<string, unknown>;
 }): Promise<LoopResult>;
