@@ -18,9 +18,20 @@ From a tag on GitHub, as its tarball:
 "dependencies": { "keeperkit": "https://github.com/thomassidor/keeperkit/archive/refs/tags/v0.12.0.tar.gz" }
 ```
 
+From npm 12 on, npm refuses a dependency given as a URL (`EALLOWREMOTE`) unless the app allows it. Put this in the
+app's `.npmrc`, next to its `package.json`:
+
+```ini
+allow-remote=root
+```
+
+`root` allows the URLs in the app's own `package.json` and no others, so a package the app depends on can't bring one
+in. npm 10 and 11 install with the line there too. In a Dockerfile, copy `.npmrc` together with `package.json`, before
+`npm ci`.
+
 A tarball needs neither git nor credentials: `npm ci` works in a slim Docker image and on a PC without git.
 (`github:thomassidor/keeperkit#v0.12.0` works too, but the lockfile then records `git+ssh`, which fails without
-an SSH key.)
+an SSH key, and npm 12 refuses it by default as well: its setting is `allow-git`.)
 
 For the Claude API backend, also of the tool loop, the app installs `@anthropic-ai/sdk` (an optional peer dependency). The CLI backends need only the CLI.
 
