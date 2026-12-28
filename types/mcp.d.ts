@@ -17,7 +17,8 @@ export interface McpTool<Ctx = Record<string, unknown>> {
   outputSchema?: Record<string, unknown>;
   annotations?: Record<string, unknown>;
   /** A string, { text, image(s), isError, structuredContent }, or a whole MCP result. A throw is an error result with its message. */
-  run(args: Record<string, any>, ctx: Ctx & { protocolVersion?: string }): unknown | Promise<unknown>;
+  /** ctx.meta: the call's `_meta`, when the client sent one (Claude Code: `claudecode/toolUseId`, the model's id for the call). */
+  run(args: Record<string, any>, ctx: Ctx & { protocolVersion?: string; meta?: Record<string, unknown> }): unknown | Promise<unknown>;
 }
 
 export interface Mcp<Ctx = Record<string, unknown>> {

@@ -68,6 +68,8 @@ export interface LoopResult {
   error: string | null; errorCode: ErrorCode | null; messages: any[]; usage: Usage; byModel: Record<string, Usage>; costUsd: number; lastText: string; turns: number;
   /** Not on the api backend: the plan's limits as Claude Code last reported them (its rate_limit_info), or null. */
   rateLimit?: Record<string, unknown> | null;
+  /** claude-code: the version of the CLI that ran, when it said. */
+  cliVersion?: string | null;
 }
 /** One answer of the scripted model (backend "fake"). */
 export interface FakeStep {
@@ -85,11 +87,18 @@ export function runToolLoop(options: {
    * maxTokens, tokenBudget, contextClearing, cache, fallback and request are refused, the input of each call is checked
    * against the tool's input_schema, and shouldStop runs before each tool call.
    */
-  backend?: 'api' | 'fake';
+  backend?: 'api' | 'claude-code' | 'fake';
   /** fake: what the model answers, turn by turn. */
   script?: FakeScript;
-  /** fake: how many tools may run at the same time (1). */
+  /** claude-code, fake: how many tools may run at the same time (1). */
   concurrency?: number;
+  /**
+   * claude-code: the Claude Code CLI runs the loop on its own login and reaches only these tools, over an MCP server
+   * on 127.0.0.1 that lasts as long as the run. prompt and system are text; model is a name the CLI takes ("opus").
+   * command, configDir and ignoreApiKeys are those of createLlm. timeoutSeconds (600) is for the whole run;
+   * toolTimeoutSeconds (300) for one tool call; name ("keeperkit") names the server: the model sees mcp__<name>__<tool>.
+   */
+  command?: string; configDir?: string; ignoreApiKeys?: boolean; timeoutSeconds?: number; toolTimeoutSeconds?: number; name?: string;
   client?: unknown; model?: string; system?: string | unknown[]; prompt?: string | unknown[]; messages?: any[];
   tools?: Tool[]; serverTools?: Record<string, unknown>[]; effort?: Effort; maxTokens?: number; maxTurns?: number; tokenBudget?: number;
   contextClearing?: Partial<typeof CONTEXT_CLEARING> | false; fallback?: boolean; cache?: boolean;

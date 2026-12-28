@@ -10,7 +10,8 @@ const args = process.argv.slice(2);
 const log = process.env.FAKE_CLI_LOG;
 let stdin = '';
 if (!(kind === 'claude' && args[0] === 'auth') && !(kind === 'codex' && args[0] === 'login')) for await (const c of process.stdin) stdin += c;
-const envKeys = ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_HOME', 'OPENAI_API_KEY', 'CLAUDE_CODE_DISABLE_ATTACHMENTS', 'CLAUDE_CODE_DISABLE_FILE_MENTIONS', 'KEEPERKIT_SCHEMA', 'KEEPERKIT_MODEL', 'KEEPERKIT_IMAGES', 'MY_SCHEMA'];
+const envKeys = ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_HOME', 'OPENAI_API_KEY', 'CLAUDE_CODE_DISABLE_ATTACHMENTS', 'CLAUDE_CODE_DISABLE_FILE_MENTIONS',
+  'ENABLE_TOOL_SEARCH', 'MCP_TOOL_TIMEOUT', 'CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT', 'CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', 'KEEPERKIT_SCHEMA', 'KEEPERKIT_MODEL', 'KEEPERKIT_IMAGES', 'MY_SCHEMA'];
 const schemaPath = process.env.KEEPERKIT_SCHEMA || process.env.MY_SCHEMA || (args.includes('--output-schema') ? args[args.indexOf('--output-schema') + 1] : null);
 const images = args.flatMap((a, i) => (a === '--image' ? [args[i + 1]] : [])).concat((process.env.KEEPERKIT_IMAGES || '').split('\n').filter(Boolean));
 let n = 0;
@@ -26,6 +27,11 @@ const answer = n < Number(process.env.FAKE_BAD || 0) ? { other: 1 } : JSON.parse
 const signedOut = process.env.FAKE_SIGNED_OUT === '1';
 
 if (kind === 'claude') {
+  // with tools: the loop (fake-claude-loop.js)
+  if (args.includes('--mcp-config')) {
+    const { runLoop } = await import('./fake-claude-loop.js');
+    await runLoop({ args, note: (o) => log && fs.appendFileSync(log, JSON.stringify({ loop: o }) + '\n') });
+  }
   if (args[0] === 'auth') { out({ loggedIn: !signedOut, email: signedOut ? undefined : 'someone@example.com', orgName: 'Example' }); process.exit(0); }
   // a limit: the status says so, or with stream-json a rate_limit_event; the wording is made up and not relied on
   const limit = process.env.FAKE_LIMIT === '1';

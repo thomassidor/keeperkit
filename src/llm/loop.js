@@ -22,6 +22,7 @@
 // for the API only, and are refused there.
 import { addUsage, billedAttempts, costByModel } from './cost.js';
 import { defaultClient, apiError, FALLBACK_BETA } from './backends/api.js';
+import { runCliLoop } from './backends/cli-loop.js';
 import { runFakeLoop } from './backends/fake-loop.js';
 import { LlmError } from './errors.js';
 import { DEFAULT_MODEL, hasFallback, resolveModel } from './models.js';
@@ -45,7 +46,7 @@ export function loopOptions(model, { effort = 'high', tokenBudget = 0, contextCl
   };
 }
 
-const LOOPS = { fake: runFakeLoop };
+const LOOPS = { 'claude-code': runCliLoop, fake: runFakeLoop };
 const API_ONLY = ['client', 'messages', 'serverTools', 'maxTokens', 'tokenBudget', 'contextClearing', 'cache', 'fallback', 'request'];
 
 export async function runToolLoop(options = {}) {
