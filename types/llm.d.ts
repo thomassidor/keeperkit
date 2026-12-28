@@ -1,6 +1,6 @@
 export type Backend = 'api' | 'claude-code' | 'codex' | 'gemini' | 'command' | 'fake';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type ErrorCode = 'not_installed' | 'not_signed_in' | 'refused' | 'cut_off' | 'bad_answer' | 'timeout' | 'failed';
+export type ErrorCode = 'not_installed' | 'not_signed_in' | 'usage_limit' | 'refused' | 'cut_off' | 'bad_answer' | 'timeout' | 'failed';
 export class LlmError extends Error { code: ErrorCode; status?: number; costUsd?: number; /** bad_answer: what did not fit the schema. */ problems?: string[]; usage?: Usage; model?: string; constructor(code: ErrorCode, message: string, extra?: object) }
 
 export interface Usage { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; web_search_requests?: number;
@@ -22,6 +22,8 @@ export interface LlmOptions {
   client?: unknown; maxTokens?: number; fallback?: boolean;
   /** CLIs */
   command?: string; configDir?: string; timeoutSeconds?: number; name?: string;
+  /** claude-code: leave ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN out of the CLI's environment, so it runs on the plan's login. */
+  ignoreApiKeys?: boolean;
   args?: string[]; schemaEnv?: string; modelEnv?: string; imagesEnv?: string;
   /** fake */
   answer?: unknown;
