@@ -9,16 +9,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { LlmError } from '../errors.js';
 import { jsonIn, strictSchema, stripNulls } from '../schema.js';
-import { onPath, spawnCommand } from '../spawn.js';
+import { killTree, onPath, spawnCommand } from '../spawn.js';
 
 export const home = (d) => path.resolve(String(d).replace(/^~(?=$|[\\/])/, os.homedir()));
 const SIGNED_OUT = /not logged in|log ?in|\/login|authenticat|api key|unauthori[sz]ed|sign(ed)? ?in/i;
+// What Claude Code says in a structured way about a run that failed: the HTTP status of the API error that ended it
+// (the result's api_error_status), the error on the model's last message, and its last rate_limit_event.
+const LIMIT_ERRORS = new Set(['rate_limit', 'billing_error']);
+const AUTH_ERRORS = new Set(['authentication_failed', 'oauth_org_not_allowed']);
+
+/** The error code of a Claude Code run that failed. The wording counts only for a CLI that isn't signed in. */
+export function claudeFailure({ status = null, error = null, rateLimit = null, text = '' } = {}) {
+  if (rateLimit?.status === 'rejected' || LIMIT_ERRORS.has(error) || status === 429) return 'usage_limit';
+  if (AUTH_ERRORS.has(error) || status === 401 || status === 403) return 'not_signed_in';
+  return SIGNED_OUT.test(text) ? 'not_signed_in' : 'failed';
+}
 const extOf = (mediaType) => ({ 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp' }[mediaType] || '.jpg');
 
 // Where the CLIs run: an empty folder only this user can write to, one per process. They read settings from the folder
 // they run in, and anyone on the machine can put a file in the shared temp folder.
 let ownDir = null;
-function workDir() {
+export function workDir() {
   if (ownDir && fs.existsSync(ownDir)) return ownDir;
   if (!ownDir) process.once('exit', () => { try { fs.rmSync(ownDir, { recursive: true, force: true }); } catch { /* left for the system */ } });
   ownDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keeperkit-cwd-'));
@@ -31,14 +42,14 @@ export const CLIS = {
     models: ['opus', 'sonnet', 'haiku', 'fable'], recommended: 'sonnet',
     install: 'Install Claude Code (claude.com/claude-code), or give the path to claude as the command.',
     // With a config folder the CLI uses the login kept there (one folder per account). Keys and tokens in the
-    // environment would win over that login, so they're left out.
+    // environment would win over that login, so they're left out. ignoreApiKeys leaves the API's keys out without a
+    // folder, for an app that must run on the plan's login (a login token of the plan's own stays).
     env(s) {
       // the prompt goes to the model as it is
       const env = { ...process.env, CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' };
-      if (s.configDir) {
-        env.CLAUDE_CONFIG_DIR = home(s.configDir);
-        for (const k of Object.keys(env)) if (/^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN)$/i.test(k)) delete env[k];
-      }
+      if (s.configDir) env.CLAUDE_CONFIG_DIR = home(s.configDir);
+      const out = s.configDir ? /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN)$/i : s.ignoreApiKeys ? /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN)$/i : null;
+      if (out) for (const k of Object.keys(env)) if (out.test(k)) delete env[k];
       return env;
     },
     // Images go as content blocks of one stream-json message; stream-json input needs stream-json output.
@@ -56,13 +67,13 @@ export const CLIS = {
     },
     read(out, { req }) {
       // json: one object; stream-json: one per line, the last of type "result"
-      const res = req.images?.length
-        ? out.split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((j) => j?.type === 'result').at(-1)
-        : jsonIn(out);
+      const lines = req.images?.length ? out.split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) : null;
+      const res = lines ? lines.filter((j) => j.type === 'result').at(-1) : jsonIn(out);
       if (!res) return {};
       if (res.is_error) {
         const why = String(res.result || res.subtype || '').slice(0, 400);
-        throw new LlmError(SIGNED_OUT.test(why) ? 'not_signed_in' : 'failed', `Claude Code: ${why}`);
+        const rateLimit = lines?.filter((j) => j.type === 'rate_limit_event').at(-1)?.rate_limit_info;
+        throw new LlmError(claudeFailure({ status: res.api_error_status, rateLimit, text: why }), `Claude Code: ${why}`);
       }
       const model = Object.keys(res.modelUsage || {})[0] || null;
       return { data: req.schema ? res.structured_output || jsonIn(res.result) : null, text: String(res.result ?? ''), cost: res.total_cost_usd || 0, usage: res.usage || null, model };
@@ -166,8 +177,8 @@ export function runCli(s, req) {
     let out = '', err = '', hardKill;
     // answers at once: a program the command started can keep its output open long after the command is gone
     const stop = (error) => {
-      child.kill('SIGTERM');
-      hardKill = setTimeout(() => child.kill('SIGKILL'), 5000);
+      killTree(child);
+      hardKill = setTimeout(() => killTree(child, 'SIGKILL'), 5000);
       hardKill.unref();
       child.stdout.destroy();
       child.stderr.destroy();

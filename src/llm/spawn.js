@@ -46,11 +46,34 @@ export function onPath(command) {
   return false;
 }
 
-export function spawnCommand(command, args, opts) {
+// With { ownGroup: true } the command leads a process group of its own (not on Windows), so killTree can end what it
+// started too.
+export function spawnCommand(command, args, { ownGroup = false, ...opts } = {}) {
   const file = resolveCommand(command);
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(file)) {
     const line = [file.replace(META, "^$1"), ...args.map(cmdArg)].join(" ");
     return spawn(process.env.comspec || "cmd.exe", ["/d", "/s", "/c", `"${line}"`], { ...opts, windowsVerbatimArguments: true });
   }
-  return spawn(file, args, opts);
+  if (!ownGroup || process.platform === "win32") return spawn(file, args, opts);
+  return Object.assign(spawn(file, args, { ...opts, detached: true }), { ownGroup: true });
+}
+
+/**
+ * Ends a command and what it started. On Windows a .cmd shim runs as cmd.exe, and ending that alone leaves the program
+ * it started running: the whole tree goes (taskkill, which can only force). Elsewhere the command gets the signal, and
+ * so does its whole group when it was started with { ownGroup: true }.
+ */
+export function killTree(child, signal = "SIGTERM") {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === "win32") {
+    const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+    try {
+      spawn(taskkill, ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill());
+    } catch { child.kill(); }
+    return;
+  }
+  try {
+    if (child.ownGroup) process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch { /* gone already */ }
 }
