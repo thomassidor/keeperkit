@@ -10,7 +10,7 @@
 //   - checking a request's Bearer token, and the 401 that starts sign-in in the client
 //
 //   const oauth = createOAuth(db, {
-//     issuer: 'https://family.example.com', resourcePath: '/mcp', scopes: { research: 'Run research rounds' },
+//     issuer: 'https://app.example.com', resourcePath: '/mcp', scopes: { notes: 'Read and change your notes' },
 //     onAuthorize: (req, res, request) => {   // the app's page: sign in if needed, then Allow or Deny
 //       const me = users.fromRequest(req)
 //       if (!me) return redirect(res, `/login?next=${encodeURIComponent(req.url)}`)

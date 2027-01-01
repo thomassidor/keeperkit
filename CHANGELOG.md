@@ -153,10 +153,10 @@ Fixes from a review of the whole kit. **Worth updating to soon** for an app with
 ## 0.7.0
 
 - Passkeys: `createUsers({ passkeys: { name } })` adds `registrationOptions`, `register`, `signInOptions`, `signIn`,
-  `listPasskeys`, `removePasskey` and `renamePasskey`. WebAuthn without attestation on `node:crypto` (from
-  Tallykeeper's `lib/webauthn.js`, with its tests); discoverable passkeys, one random user handle per user, challenges
-  used once. A passkey signs in only a user who is still on. Errors: `passkey_expired`, `passkey_failed`,
-  `passkey_taken`. Tallykeeper's `passkeys` table carries over.
+  `listPasskeys`, `removePasskey` and `renamePasskey`. WebAuthn without attestation on `node:crypto`;
+  discoverable passkeys, one random user handle per user, challenges used once. A passkey signs in only a user who is
+  still on. Errors: `passkey_expired`, `passkey_failed`, `passkey_taken`. A `passkeys` table with the same columns
+  carries over.
 
 ## 0.6.0
 
@@ -165,8 +165,8 @@ Fixes from a review of the whole kit. **Worth updating to soon** for an app with
   longer than the queue takes to drain.
 - `createUsers` checks passwords through one (option `checks`, `false` to turn it off). `signInWithPassword(login,
   password, { key })` takes the caller's `limitKey`, and throws `busy` when there is no room: **an app's sign-in route
-  should answer it with 503 and "try again in a moment"**. Replaces Panelkeeper's logins one at a time and
-  Tallykeeper's limit for all addresses together.
+  should answer it with 503 and "try again in a moment"**. It takes the place of an app's own
+  cap, such as one sign-in at a time or one limit for all addresses together.
 
 ## 0.5.2
 
@@ -201,7 +201,7 @@ Fixes from a review of the whole kit. **Worth updating to soon** for an app with
 
 - `trustProxy: 'private'` no longer trusts 100.64.0.0/10 (Tailscale, carrier NAT) or link-local addresses
   (169.254.0.0/16, fe80::/10). A peer there isn't a proxy of the app's, and believing its X-Forwarded-For
-  let it choose its own address for the limiter. It is now the same set Familykeeper had.
+  let it choose its own address for the limiter.
 
 ## 0.3.0
 
@@ -213,7 +213,7 @@ Fixes from a review of the whole kit. **Worth updating to soon** for an app with
 - `limitKey(req)`: the caller's address for a limiter, an IPv6 one as its /64.
 - `requestRefusal(req)`: `{ code, message }` (`cross_site`, `bad_origin`, `unknown_host`, `no_origin`), where
   `checkRequest` gives only the message. `requireOrigin: true` refuses a change without an Origin header.
-- `createUsers`: `secretColumns`, the app's own columns left out of `user.row` (familykeeper's calendar key);
+- `createUsers`: `secretColumns`, the app's own columns left out of `user.row` (a calendar link's key, say);
   `renewCookie(req)`, a fresh cookie once a session is a day old; errors carry a `code` (and `min`, `max`, `roles`).
 - `loadSecret(file)`: the session secret from a file, made the first time (mode 0600).
 

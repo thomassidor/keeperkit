@@ -6,9 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { createTokens } from '../src/auth/index.js';
 
 const kinds = {
-  api: { prefix: 'tkt_', scopes: ['read', 'annotate'] },
-  share: { prefix: 'tks_' },
-  enroll: { prefix: 'pk_enr_', hours: 24, maxUses: 1 },
+  api: { prefix: 'app_api_', scopes: ['read', 'annotate'] },
+  share: { prefix: 'app_share_' },
+  enroll: { prefix: 'app_enr_', hours: 24, maxUses: 1 },
 };
 const fresh = (options = {}) => createTokens(new DatabaseSync(':memory:'), { kinds, ...options });
 
@@ -16,7 +16,7 @@ test('a token is shown once and kept as its SHA-256; it finds its own kind and s
   const db = new DatabaseSync(':memory:');
   const tokens = createTokens(db, { kinds });
   const { token, info } = tokens.create({ kind: 'api', name: '  Deploy   script ', scope: 'annotate' }, 'user:1');
-  assert.match(token, /^tkt_[\w-]{43}$/);
+  assert.match(token, /^app_api_[\w-]{43}$/);
   assert.deepEqual({ ...info, createdAt: 'x', row: null }, {
     id: 1, kind: 'api', name: 'Deploy script', scope: 'annotate', subject: null, createdAt: 'x', createdBy: 'user:1',
     expiresAt: null, maxUses: null, useCount: 0, lastUsedAt: null, revokedAt: null, active: true, row: null,
@@ -103,16 +103,16 @@ test('bad input is refused with a code; the kinds are checked at start', () => {
   const db = new DatabaseSync(':memory:');
   assert.throws(() => createTokens(db, {}), /at least one kind/);
   assert.throws(() => createTokens(db, { kinds: { api: {} } }), /need a prefix/);
-  assert.throws(() => createTokens(db, { kinds: { a: { prefix: 'pk_' }, b: { prefix: 'pk_api_' } } }), /start of another/);
+  assert.throws(() => createTokens(db, { kinds: { a: { prefix: 'app_' }, b: { prefix: 'app_api_' } } }), /start of another/);
 });
 
 test("an app's table and tokens made before carry over: the hash is the same SHA-256", () => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL, created_at TEXT NOT NULL, device_id TEXT)');
-  const old = `tkt_${crypto.randomBytes(32).toString('base64url')}`;
+  const old = `app_api_${crypto.randomBytes(32).toString('base64url')}`;
   db.prepare("INSERT INTO api_tokens (kind, name, token_hash, created_at, device_id) VALUES ('api', 'From before', ?, '2026-01-01T00:00:00.000Z', 'd7')")
     .run(crypto.createHash('sha256').update(old).digest('hex'));
-  const tokens = createTokens(db, { kinds: { api: { prefix: 'tkt_' } }, table: 'api_tokens' });
+  const tokens = createTokens(db, { kinds: { api: { prefix: 'app_api_' } }, table: 'api_tokens' });
   const found = tokens.find(old, { kind: 'api' });
   assert.equal(found.name, 'From before');
   assert.equal(found.row.device_id, 'd7', "the app's own columns come back in row");
