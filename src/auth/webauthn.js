@@ -2,7 +2,6 @@
 // to read an attestation object and a COSE key, and the checks of
 // https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential and
 // #sctn-verifying-assertion that matter without attestation ('none').
-// From Tallykeeper (lib/webauthn.js), where it signed people in first.
 
 import crypto from 'node:crypto';
 

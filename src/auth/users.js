@@ -13,8 +13,9 @@
 // The table (default "users") is created if missing. An app may keep columns of its own on it: they are
 // left alone, and come back in user.row, except those in secretColumns. A table an app made before is fine too:
 // missing columns are added.
-// Codes and cookies are made the way familykeeper made them (HMAC lookup "user-code:<code>", cookie
-// "u<id>.<expiry>.<version>.<signature>"), so its users and sessions carry over with the same secret.
+// The format of codes and cookies stays the same, so that users and sessions made in it before carry over with the same
+// secret: a code's lookup is the HMAC-SHA256 of "user-code:<code>" (as hex, the code without dashes), its hash
+// "<salt>:<hex>" (scrypt's defaults), and a cookie "u<id>.<expiry>.<version>.<signature>".
 import crypto from 'node:crypto';
 import { makeCode, normalizeCode } from './codes.js';
 import { SCRYPT, checkPassword, hashPassword, makeUpWork, needsRehash } from './password.js';
@@ -96,7 +97,7 @@ export function createUsers(db, {
   const setupPending = (u) => Boolean(u.setup_hash && u.setup_expires_at && Date.parse(u.setup_expires_at) > Date.now());
   // the version a setup session carries: its code's own, so a new setup code (or a new session version) ends it
   const setupVersion = (u) => crypto.createHash('sha256').update(`${u.session_version}:${u.setup_lookup}`).digest().readUIntBE(0, 6);
-  // a code's hash: scrypt on the normalized code; "salt:hex" is how familykeeper stored it (scrypt's defaults)
+  // a code's hash: scrypt on the normalized code; kept as "salt:hex" (scrypt's defaults), as codes made before are
   const codeHash = (code) => { const salt = crypto.randomBytes(16).toString('hex'); return `${salt}:${crypto.scryptSync(normalizeCode(code), salt, 32).toString('hex')}`; };
   const codeMatches = (code, stored) => {
     const [salt, h] = String(stored || '').split(':');

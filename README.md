@@ -201,7 +201,7 @@ if (renewed) res.setHeader('Set-Cookie', renewed);
 - **Sessions** last `days` from sign-in. `renewCookie(req)` gives a fresh cookie once the session is a day old (`afterDays`), so one in use lasts longer, up to a year from sign-in (`maxDays`; `null` for no longest age).
   Then the person signs in again, so a stolen cookie doesn't work forever either.
 - **The secret** signs the cookies and the code lookups. `loadSecret(file)` reads it, or makes it the first time (mode 0600). A broken file is an error, never replaced: a new secret signs everyone out and makes every personal code stop working.
-- **familykeeper's** users, codes and session cookies carry over unchanged with the same secret and cookie name. The tests show it.
+- **An app's own users table from before** carries over, with its codes and session cookies, when they were made in the format at the top of `src/auth/users.js` and the secret and cookie name stay the same. The tests show it.
 - **Behind a proxy**, `trustProxy` says which one to believe (X-Forwarded-For, -Proto and -Host):
   - `false`: none. The default for `clientAddress` and `limitKey`.
   - `true`, `1` or `'all'`: one proxy at any address. The default for `checkRequest` and the cookie's Secure flag, where a lie does no harm.
@@ -277,10 +277,10 @@ res.setHeader('Set-Cookie', [users.cookieFor(req, who), ...cookies]);
 
 ### Passkeys
 
-`createUsers(db, { passkeys: { name: 'Tallykeeper' } })` lets users sign in with passkeys, beside their code or password. They're discoverable, so signing in needs no login name: the browser offers the passkeys it has for the site.
+`createUsers(db, { passkeys: { name: 'Example App' } })` lets users sign in with passkeys, beside their code or password. They're discoverable, so signing in needs no login name: the browser offers the passkeys it has for the site.
 
 ```js
-const origin = 'https://stats.example';   // the site's own address, never a header taken as it is
+const origin = 'https://app.example.com';   // the site's own address, never a header taken as it is
 
 // adding one, signed in: POST /passkeys/options, then POST /passkeys with what the browser made
 res.json(users.registrationOptions(me.id, { origin }));            // → navigator.credentials.create({ publicKey })
@@ -300,7 +300,7 @@ res.setHeader('Set-Cookie', [users.cookieFor(req, who), ...signIns.remember(req,
   offer to remove them: `users.setPassword(id, password, { removePasskeys: true })`. API tokens (`createTokens`) stay
   too, and are the app's to revoke. It also helps to ask for the password before a passkey is added.
 - **Each user has one random user handle** for all their passkeys, never their id or name, which the authenticator keeps.
-- `listPasskeys(userId)` and `renamePasskey()` are for the account page. The table is `passkeys` (`passkeys: { table }`); Tallykeeper's carries over, with `user_handle` set to the handles its passkeys were made with.
+- `listPasskeys(userId)` and `renamePasskey()` are for the account page. The table is `passkeys` (`passkeys: { table }`). One an app made before carries over when its columns are the same, with `user_handle` set to the handles its passkeys were made with.
 
 ### Sessions kept on the server
 
@@ -399,15 +399,15 @@ import { createMcp } from 'keeperkit/mcp';
 import { createOAuth } from 'keeperkit/oauth';
 
 const mcp = createMcp({
-  name: 'tallykeeper', version: pkg.version, instructions: 'Tools for the household accounts.',
+  name: 'example-app', version: pkg.version, instructions: 'Tools for the accounts.',
   tools: [{
     name: 'balance', description: 'The balance of an account.',
     inputSchema: { type: 'object', properties: { account: { type: 'string' } }, required: ['account'] },
-    run: ({ account }, ctx) => `${balanceOf(account, ctx.user)} kr.`,
+    run: ({ account }, ctx) => `Balance: ${balanceOf(account, ctx.user)}`,
   }],
 });
 const oauth = createOAuth(db, {
-  issuer: 'https://tally.example.com',        // the app's public origin
+  issuer: 'https://app.example.com',          // the app's public origin
   scopes: { accounts: 'Read and change the accounts' },
   onAuthorize(req, res, request) {           // the app's page: sign in first, then Allow or Deny
     const me = users.fromRequest(req);
@@ -472,7 +472,7 @@ redirect(res, to);
     at once (`revokeAll` also the codes not exchanged yet). A user turned off or a new password should call `revokeAll`.
   - **The tables** are `oauth_clients`, `oauth_grants` and `oauth_tokens` (`table`), created if missing. Tokens are
     random and kept as SHA-256 only.
-- **Claude's side:** the connector's URL is the MCP endpoint (`https://tally.example.com/mcp`). claude.ai connects
+- **Claude's side:** the connector's URL is the MCP endpoint (`https://app.example.com/mcp`). claude.ai connects
   from Anthropic's servers, so the app must be reachable from the internet, and Claude's callback is
   `https://claude.ai/api/mcp/auth_callback`. A tool call may take up to about 4 minutes there.
 

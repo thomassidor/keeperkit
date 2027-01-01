@@ -33,7 +33,7 @@ export function createPasskeyStore(db, { table = 'passkeys', usersTable = 'users
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES ${usersTable}(id), cred_id TEXT NOT NULL UNIQUE,
     public_key BLOB NOT NULL, alg INTEGER NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL,
     created_at INTEGER NOT NULL, last_used_at INTEGER, user_handle TEXT)`);
-  // a table from before (Tallykeeper's) gets the user handle
+  // a table an app made before, without one, gets the user handle
   const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
   if (!have.has('user_handle')) db.exec(`ALTER TABLE ${table} ADD COLUMN user_handle TEXT`);
 

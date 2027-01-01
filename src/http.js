@@ -1,4 +1,4 @@
-// Small pieces every web app here needs around sign-in, on a plain Node request (http.IncomingMessage;
+// Small pieces every web app needs around sign-in, on a plain Node request (http.IncomingMessage;
 // with Fastify, pass request.raw):
 //
 //   parseCookies(req)                       { name: value }

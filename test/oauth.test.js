@@ -19,7 +19,7 @@ async function setup(options = {}) {
   let clock = Date.parse('2026-12-21T12:00:00Z');
   let server, base;
   const make = (issuer) => createOAuth(db, {
-    issuer, scopes: { research: 'Run research', read: 'Read the tree' }, resourceName: 'Demo',
+    issuer, scopes: { research: 'Run research', read: 'Read the notes' }, resourceName: 'Demo',
     onAuthorize: (req, res, request) => { seen.push(request); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ id: request.id })); },
     now: () => clock, ...options,
   });

@@ -1,5 +1,5 @@
 // Sign-in: password hashes, codes, session cookies, the limiter and users in SQLite (node:sqlite), including
-// a table and cookies made the way familykeeper made them.
+// a table, codes and cookies an app made before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -20,7 +20,7 @@ test('password hashes: made, checked, and older formats still read', async () =>
   assert.equal(await checkPassword('wrong', h), false);
   assert.equal(await checkPassword('x', 'not a hash'), false);
   assert.equal(await checkPassword(undefined, h), false);
-  // as tallykeeper wrote them: standard base64, and "$" in older ones
+  // as older apps wrote them: standard base64, and "$" in older ones
   const salt = crypto.randomBytes(16), key = crypto.scryptSync('pw-in-old-format', salt, 32, { N: 2 ** 14, r: 8, p: 1 });
   const old = `scrypt$16384$8$1$${salt.toString('base64')}$${key.toString('base64')}`;
   assert.ok(parseHash(old));
@@ -177,14 +177,14 @@ test('users with a login name and password: case-blind login, unique names, reha
   assert.equal(users.list().length, 1);
 });
 
-test("familykeeper's users table, codes and cookies carry over with the same secret", async () => {
+test('a users table, codes and cookies from before carry over with the same secret', async () => {
   const db = new DatabaseSync(':memory:');
-  // the table as familykeeper's migration 5 made it, with columns of its own added later
+  // a table without the columns for passwords and setup codes, and with columns of the app's own
   db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, note TEXT, code_lookup TEXT UNIQUE,
     code_hash TEXT, session_version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, created_by TEXT, disabled_at TEXT,
     last_seen_at TEXT, person_id TEXT, email TEXT, digest INTEGER NOT NULL DEFAULT 0)`);
   const secret = crypto.randomBytes(32).toString('hex');
-  // a code stored the way familykeeper's server/auth.mjs did it
+  // a code as it was stored: its lookup and its hash
   const code = 'abcd-efgh-jkmn', normal = 'abcdefghjkmn';
   const lookup = crypto.createHmac('sha256', secret).update(`user-code:${normal}`).digest('hex');
   const salt = crypto.randomBytes(16).toString('hex');
@@ -192,9 +192,9 @@ test("familykeeper's users table, codes and cookies carry over with the same sec
     .run(lookup, `${salt}:${crypto.scryptSync(normal, salt, 32).toString('hex')}`);
   // and a session cookie it issued
   const body = `u1.${Date.now() + 864e5}.1`;
-  const old = `ft_session=${body}.${crypto.createHmac('sha256', secret).update(body).digest('base64url')}`;
+  const old = `app_session=${body}.${crypto.createHmac('sha256', secret).update(body).digest('base64url')}`;
 
-  const users = createUsers(db, { secret, roles, cookieName: 'ft_session' });
+  const users = createUsers(db, { secret, roles, cookieName: 'app_session' });
   const vera = await users.signInWithCode(code);
   assert.equal(vera?.name, 'Vera');
   assert.equal(vera.row.person_id, 'I12', "the app's own columns come back in row");
@@ -207,7 +207,7 @@ test("familykeeper's users table, codes and cookies carry over with the same sec
 test('the first admin: a setup code at every start until they choose a password, then nothing', async () => {
   const db = new DatabaseSync(':memory:');
   const users = createUsers(db, { secret: newSecret(), roles: ['member', 'admin'], cookieName: 'app' });
-  const first = await users.ensureAdmin({ login: 'Admin@Example.com', name: 'Thomas' });
+  const first = await users.ensureAdmin({ login: 'Admin@Example.com', name: 'Ada' });
   assert.equal(first.user.role, 'admin');
   assert.equal(first.user.login, 'admin@example.com');
   assert.equal(first.user.hasPassword, false);

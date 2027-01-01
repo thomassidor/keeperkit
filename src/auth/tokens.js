@@ -3,12 +3,12 @@
 // token is long and random, so a fast hash is enough, and checking it costs nothing on every request.
 //
 //   const tokens = createTokens(db, { kinds: {
-//     api:   { prefix: 'tkt_', scopes: ['read', 'annotate'] },   // a scope is required for these
-//     share: { prefix: 'tks_' },
-//     enroll: { prefix: 'pk_enr_', hours: 24, maxUses: 1 },       // defaults for tokens of this kind
+//     api:   { prefix: 'app_api_', scopes: ['read', 'annotate'] },   // a scope is required for these
+//     share: { prefix: 'app_share_' },
+//     enroll: { prefix: 'app_enr_', hours: 24, maxUses: 1 },       // defaults for tokens of this kind
 //   } })
 //   const { token, info } = tokens.create({ kind: 'api', name: 'Deploy script', scope: 'annotate' }, actor)
-//   tokens.fromRequest(req, { kind: 'api', scope: 'annotate' })   // Authorization: Bearer tkt_…: info or null
+//   tokens.fromRequest(req, { kind: 'api', scope: 'annotate' })   // Authorization: Bearer app_api_…: info or null
 //   tokens.find(token, { kind: 'share' })                         // info or null
 //   tokens.consume(token, { kind: 'enroll' })                     // one use of it, or null when none is left
 //   tokens.revoke(id)

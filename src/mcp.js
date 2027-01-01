@@ -4,7 +4,7 @@
 // loses nothing and the endpoint can sit behind any proxy.
 //
 //   const mcp = createMcp({
-//     name: 'tallykeeper', version: '1.2.0', instructions: 'What the tools are for, for the model.',
+//     name: 'example-app', version: '1.2.0', instructions: 'What the tools are for, for the model.',
 //     tools: [{ name: 'add', description: 'Adds two numbers.', inputSchema: { type: 'object', properties: { … } },
 //               run: (args, ctx) => `${args.a + args.b}` }],
 //   })
